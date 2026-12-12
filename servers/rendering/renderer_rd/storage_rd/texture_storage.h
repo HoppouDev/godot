@@ -255,13 +255,32 @@ private:
 	/* AREA LIGHT ATLAS API */
 
 	struct AreaLightAtlas {
+		// Lights sharing a texture but not the opaque setting need separate entries.
+		struct Key {
+			RID texture;
+			bool opaque = false;
+
+			bool operator==(const Key &p_key) const {
+				return texture == p_key.texture && opaque == p_key.opaque;
+			}
+
+			static uint32_t hash(const Key &p_key) {
+				uint32_t h = hash_one_uint64(p_key.texture.get_id());
+				h = hash_murmur3_one_32(p_key.opaque, h);
+				return hash_fmix32(h);
+			}
+		};
+
 		struct Texture {
 			int users;
 			Rect2 uv_rect;
+			Size2i source_size; // Source size when the atlas was packed, a change requires repacking.
+			bool source_valid = false; // Whether the source could be copied when the atlas was packed.
+			bool dirty = true; // Contents must be copied again.
 		};
 
 		struct SortItem {
-			RID texture;
+			Key texture;
 			Size2i pixel_size;
 			Size2i size;
 			Point2i pos;
@@ -276,8 +295,9 @@ private:
 			}
 		};
 
-		HashMap<RID, Texture> textures;
-		bool dirty = true;
+		HashMap<Key, Texture, Key> textures;
+		bool dirty = true; // Layout changed, the atlas must be reallocated and repacked.
+		bool textures_dirty = false; // At least one entry has dirty contents.
 		int mipmaps = 8;
 
 		RID texture;
@@ -290,6 +310,9 @@ private:
 
 		Size2i size;
 	} area_light_atlas;
+
+	void _area_light_atlas_draw_textures(bool p_clear);
+	bool _area_light_atlas_is_source_valid(const Texture *p_texture) const;
 
 	/* DECAL API */
 
@@ -685,8 +708,8 @@ public:
 
 	RID area_light_atlas_get_texture() const;
 
-	_FORCE_INLINE_ Rect2 area_light_atlas_get_texture_rect(RID p_texture) {
-		AreaLightAtlas::Texture *t = area_light_atlas.textures.getptr(p_texture);
+	_FORCE_INLINE_ Rect2 area_light_atlas_get_texture_rect(RID p_texture, bool p_opaque) {
+		AreaLightAtlas::Texture *t = area_light_atlas.textures.getptr({ p_texture, p_opaque });
 		if (!t) {
 			return Rect2();
 		}
@@ -704,8 +727,16 @@ public:
 	void area_light_atlas_mark_dirty_on_texture(RID p_texture);
 	void area_light_atlas_remove_texture(RID p_texture);
 
-	virtual void texture_add_to_area_light_atlas(RID p_texture) override;
-	virtual void texture_remove_from_area_light_atlas(RID p_texture) override;
+	// Lighting with a render target counts as using it, so viewports that update when visible keep drawing.
+	_FORCE_INLINE_ void area_light_atlas_set_texture_used(RID p_texture) {
+		Texture *tex = get_texture(p_texture);
+		if (tex && tex->render_target) {
+			tex->render_target->was_used = true;
+		}
+	}
+
+	virtual void texture_add_to_area_light_atlas(RID p_texture, bool p_opaque) override;
+	virtual void texture_remove_from_area_light_atlas(RID p_texture, bool p_opaque) override;
 
 	/* DECAL API */
 
@@ -868,6 +899,7 @@ public:
 	virtual bool render_target_get_direct_to_screen(RID p_render_target) const override;
 	virtual bool render_target_was_used(RID p_render_target) const override;
 	virtual void render_target_set_as_unused(RID p_render_target) override;
+	virtual void render_target_mark_drawn(RID p_render_target) override;
 	virtual void render_target_set_msaa(RID p_render_target, RSE::ViewportMSAA p_msaa) override;
 	virtual RSE::ViewportMSAA render_target_get_msaa(RID p_render_target) const override;
 	virtual void render_target_set_msaa_needs_resolve(RID p_render_target, bool p_needs_resolve) override;

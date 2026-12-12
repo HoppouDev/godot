@@ -753,8 +753,8 @@ public:
 	void texture_atlas_remove_texture(RID p_texture);
 
 	/* AREA LIGHT ATLAS API */
-	virtual void texture_add_to_area_light_atlas(RID p_texture) override {}
-	virtual void texture_remove_from_area_light_atlas(RID p_texture) override {}
+	virtual void texture_add_to_area_light_atlas(RID p_texture, bool p_opaque) override {}
+	virtual void texture_remove_from_area_light_atlas(RID p_texture, bool p_opaque) override {}
 
 	/* DECAL API */
 
@@ -877,6 +877,7 @@ public:
 	void render_target_set_as_unused(RID p_render_target) override {
 		render_target_clear_used(p_render_target);
 	}
+	void render_target_mark_drawn(RID p_render_target) override {}
 
 	GLuint render_target_get_color_internal_format(RID p_render_target) const;
 	GLuint render_target_get_color_format(RID p_render_target) const;

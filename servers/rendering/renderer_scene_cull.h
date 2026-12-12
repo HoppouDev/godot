@@ -788,6 +788,7 @@ public:
 			Vector2 area_size;
 			bool area_normalize_energy;
 			RID area_texture;
+			bool area_texture_opaque;
 		};
 
 		Vector<LightCache> light_cache;

@@ -476,13 +476,13 @@ void LightStorage::light_area_set_texture(RID p_light, RID p_texture) {
 	ERR_FAIL_COND(p_texture.is_valid() && !texture_storage->owns_texture(p_texture));
 
 	if (light->area_texture.is_valid()) {
-		texture_storage->texture_remove_from_area_light_atlas(light->area_texture);
+		texture_storage->texture_remove_from_area_light_atlas(light->area_texture, light->area_texture_opaque);
 	}
 
 	light->area_texture = p_texture;
 
 	if (light->area_texture.is_valid()) {
-		texture_storage->texture_add_to_area_light_atlas(light->area_texture);
+		texture_storage->texture_add_to_area_light_atlas(light->area_texture, light->area_texture_opaque);
 	}
 	light->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_LIGHT_SOFT_SHADOW_AND_PROJECTOR);
 }
@@ -490,6 +490,32 @@ void LightStorage::light_area_set_texture(RID p_light, RID p_texture) {
 RID LightStorage::light_area_get_texture(RID p_light) const {
 	const Light *light = light_owner.get_or_null(p_light);
 	return light->area_texture;
+}
+
+void LightStorage::light_area_set_texture_opaque(RID p_light, bool p_enabled) {
+	Light *light = light_owner.get_or_null(p_light);
+	ERR_FAIL_NULL(light);
+
+	if (light->area_texture_opaque == p_enabled) {
+		return;
+	}
+
+	// The opaque setting is part of the atlas entry, so move the texture to the matching entry.
+	TextureStorage *texture_storage = TextureStorage::get_singleton();
+	if (light->area_texture.is_valid()) {
+		texture_storage->texture_remove_from_area_light_atlas(light->area_texture, light->area_texture_opaque);
+		if (texture_storage->owns_texture(light->area_texture)) {
+			texture_storage->texture_add_to_area_light_atlas(light->area_texture, p_enabled);
+		}
+	}
+	light->area_texture_opaque = p_enabled;
+	light->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_LIGHT_SOFT_SHADOW_AND_PROJECTOR);
+}
+
+bool LightStorage::light_area_get_texture_opaque(RID p_light) const {
+	const Light *light = light_owner.get_or_null(p_light);
+	ERR_FAIL_NULL_V(light, false);
+	return light->area_texture_opaque;
 }
 
 uint32_t LightStorage::light_get_max_sdfgi_cascade(RID p_light) {
@@ -1150,7 +1176,8 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 
 		RID area_texture = light->area_texture;
 		if (area_texture.is_valid() && type == RSE::LIGHT_AREA) {
-			Rect2 rect = texture_storage->area_light_atlas_get_texture_rect(area_texture);
+			texture_storage->area_light_atlas_set_texture_used(area_texture);
+			Rect2 rect = texture_storage->area_light_atlas_get_texture_rect(area_texture, light->area_texture_opaque);
 			light_data.projector_rect[0] = rect.position.x;
 			light_data.projector_rect[1] = rect.position.y;
 			light_data.projector_rect[2] = rect.size.width;

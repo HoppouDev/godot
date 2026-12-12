@@ -81,6 +81,7 @@ private:
 		Vector2 area_size = Vector2(1, 1);
 		bool area_normalize_energy = true;
 		RID area_texture;
+		bool area_texture_opaque = false;
 		uint64_t version = 0;
 		bool allow_contact_shadows = true;
 
@@ -535,6 +536,8 @@ public:
 	virtual bool light_area_get_normalize_energy(RID p_light) const override;
 	virtual void light_area_set_texture(RID p_light, RID p_texture) override;
 	virtual RID light_area_get_texture(RID p_light) const override;
+	virtual void light_area_set_texture_opaque(RID p_light, bool p_enabled) override;
+	virtual bool light_area_get_texture_opaque(RID p_light) const override;
 
 	virtual RSE::LightType light_get_type(RID p_light) const override {
 		const Light *light = light_owner.get_or_null(p_light);

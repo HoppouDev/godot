@@ -355,6 +355,8 @@ public:
 	virtual bool light_area_get_normalize_energy(RID p_light) const override;
 	virtual void light_area_set_texture(RID p_light, RID p_texture) override;
 	virtual RID light_area_get_texture(RID p_light) const override;
+	virtual void light_area_set_texture_opaque(RID p_light, bool p_enabled) override {}
+	virtual bool light_area_get_texture_opaque(RID p_light) const override { return false; }
 
 	virtual RSE::LightDirectionalShadowMode light_directional_get_shadow_mode(RID p_light) override;
 	virtual RSE::LightOmniShadowMode light_omni_get_shadow_mode(RID p_light) override;

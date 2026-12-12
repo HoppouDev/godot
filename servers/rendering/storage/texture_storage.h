@@ -117,8 +117,8 @@ public:
 	virtual uint64_t texture_get_native_handle(RID p_texture, bool p_srgb = false) const = 0;
 
 	/* AREA LIGHT ATLAS API */
-	virtual void texture_add_to_area_light_atlas(RID p_texture) = 0;
-	virtual void texture_remove_from_area_light_atlas(RID p_texture) = 0;
+	virtual void texture_add_to_area_light_atlas(RID p_texture, bool p_opaque) = 0;
+	virtual void texture_remove_from_area_light_atlas(RID p_texture, bool p_opaque) = 0;
 
 	/* Decal API */
 	virtual RID decal_allocate() = 0;
@@ -163,6 +163,7 @@ public:
 	virtual bool render_target_get_direct_to_screen(RID p_render_target) const = 0;
 	virtual bool render_target_was_used(RID p_render_target) const = 0;
 	virtual void render_target_set_as_unused(RID p_render_target) = 0;
+	virtual void render_target_mark_drawn(RID p_render_target) = 0; // Called after the render target's viewport was drawn.
 	virtual void render_target_set_msaa(RID p_render_target, RSE::ViewportMSAA p_msaa) = 0;
 	virtual RSE::ViewportMSAA render_target_get_msaa(RID p_render_target) const = 0;
 	virtual void render_target_set_msaa_needs_resolve(RID p_render_target, bool p_needs_resolve) = 0;

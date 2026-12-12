@@ -32,6 +32,7 @@
 
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
+#include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "core/os/os.h"
 #include "scene/main/scene_tree.h"
@@ -717,7 +718,13 @@ SpotLight3D::SpotLight3D() :
 }
 
 void AreaLight3D::set_area_texture(const Ref<Texture2D> &p_texture) {
+	if (area_texture.is_valid()) {
+		area_texture->disconnect_changed(callable_mp(this, &AreaLight3D::_area_texture_changed));
+	}
 	area_texture = p_texture;
+	if (area_texture.is_valid()) {
+		area_texture->connect_changed(callable_mp(this, &AreaLight3D::_area_texture_changed));
+	}
 	RID tex_id = area_texture.is_valid() ? area_texture->get_rid() : RID();
 
 #ifdef DEBUG_ENABLED
@@ -726,9 +733,7 @@ void AreaLight3D::set_area_texture(const Ref<Texture2D> &p_texture) {
 					p_texture->is_class("AtlasTexture") ||
 					p_texture->is_class("CameraTexture") ||
 					p_texture->is_class("CanvasTexture") ||
-					p_texture->is_class("MeshTexture") ||
-					p_texture->is_class("Texture2DRD") ||
-					p_texture->is_class("ViewportTexture"))) {
+					p_texture->is_class("MeshTexture"))) {
 		WARN_PRINT(vformat("%s cannot be used as a Light3D projector texture (%s). As a workaround, assign the value returned by %s's `get_image()` instead.", p_texture->get_class(), get_path(), p_texture->get_class()));
 	}
 #endif
@@ -739,6 +744,11 @@ void AreaLight3D::set_area_texture(const Ref<Texture2D> &p_texture) {
 
 Ref<Texture2D> AreaLight3D::get_area_texture() const {
 	return area_texture;
+}
+
+void AreaLight3D::_area_texture_changed() {
+	// Some textures (such as Texture2DRD) get a new RID when their contents are replaced.
+	RS::get_singleton()->light_area_set_texture(light, area_texture.is_valid() ? area_texture->get_rid() : RID());
 }
 
 void AreaLight3D::set_area_size(const Vector2 &p_size) {
@@ -761,6 +771,15 @@ bool AreaLight3D::is_area_normalizing_energy() const {
 	return area_normalize_energy;
 }
 
+void AreaLight3D::set_area_texture_opaque(bool p_enabled) {
+	area_texture_opaque = p_enabled;
+	RS::get_singleton()->light_area_set_texture_opaque(light, p_enabled);
+}
+
+bool AreaLight3D::is_area_texture_opaque() const {
+	return area_texture_opaque;
+}
+
 AreaLight3D::AreaLight3D() :
 		Light3D(RSE::LIGHT_AREA) {
 	// Decrease the default shadow bias to better suit most scenes.
@@ -781,12 +800,16 @@ void AreaLight3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_area_normalize_energy", "enable"), &AreaLight3D::set_area_normalize_energy);
 	ClassDB::bind_method(D_METHOD("is_area_normalizing_energy"), &AreaLight3D::is_area_normalizing_energy);
 
+	ClassDB::bind_method(D_METHOD("set_area_texture_opaque", "enable"), &AreaLight3D::set_area_texture_opaque);
+	ClassDB::bind_method(D_METHOD("is_area_texture_opaque"), &AreaLight3D::is_area_texture_opaque);
+
 	ADD_GROUP("Area", "area_");
 	ADD_PROPERTYI(PropertyInfo(Variant::FLOAT, "area_range", PROPERTY_HINT_RANGE, "0,4096,0.001,or_greater,exp,suffix:m"), "set_param", "get_param", PARAM_RANGE);
 	ADD_PROPERTYI(PropertyInfo(Variant::FLOAT, "area_attenuation", PROPERTY_HINT_RANGE, "-10,10,0.001,or_greater,or_less"), "set_param", "get_param", PARAM_ATTENUATION);
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "area_normalize_energy"), "set_area_normalize_energy", "is_area_normalizing_energy");
 	ADD_PROPERTY(PropertyInfo(Variant::VECTOR2, "area_size", PROPERTY_HINT_LINK, "suffix:m"), "set_area_size", "get_area_size");
-	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "area_texture", PROPERTY_HINT_RESOURCE_TYPE, "Texture2D,-AnimatedTexture,-AtlasTexture,-CameraTexture,-CanvasTexture,-MeshTexture,-Texture2DRD,-ViewportTexture"), "set_area_texture", "get_area_texture");
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "area_texture", PROPERTY_HINT_RESOURCE_TYPE, "Texture2D,-AnimatedTexture,-AtlasTexture,-CameraTexture,-CanvasTexture,-MeshTexture"), "set_area_texture", "get_area_texture");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "area_texture_opaque"), "set_area_texture_opaque", "is_area_texture_opaque");
 }
 
 PackedStringArray AreaLight3D::get_configuration_warnings() const {

@@ -33,7 +33,16 @@
 		<member name="area_texture" type="Texture2D" setter="set_area_texture" getter="get_area_texture">
 			An optional texture to use as a light source. Changing the texture at runtime might impact performance, as it needs to be drawn to the area light atlas with filtered mipmaps.
 			If no texture is assigned, the area light emits uniform light across its surface.
+			The texture's contents can change at runtime, and the light follows them on the GPU: a [ViewportTexture] refreshes the light every time its viewport is drawn, an [ImageTexture] refreshes it after [method ImageTexture.update] or [method ImageTexture.set_image], and a [Texture2DRD] refreshes it when [member Texture2DRD.texture_rd_rid] is set. Only the changed texture is redrawn into the area light atlas, unless its size changes, which repacks the whole atlas.
+			[b]Note:[/b] Changes made directly to the [RenderingDevice] texture of a [Texture2DRD] are not detected. Set [member Texture2DRD.texture_rd_rid] again to refresh the light.
+			[b]Note:[/b] The area light atlas stores 8 bits per channel, so HDR values are clamped to [code]1.0[/code].
+			[b]Note:[/b] [VoxelGI] and the static lights of SDFGI don't follow runtime texture changes until the light itself changes.
 			[b]Note:[/b] Area light textures are only supported in the Forward+ and Mobile rendering methods, not Compatibility. To reduce the performance impact of switching textures at runtime, make sure each dimension of an area texture is either a multiple of 128 pixels, or a power of two. This removes the need for a scaling pass, which slows down texture changes. The textures don't necessarily have to be square to be optimal. Examples of optimal texture sizes include 32×64, 128×128, and 256×384.
+		</member>
+		<member name="area_texture_opaque" type="bool" setter="set_area_texture_opaque" getter="is_area_texture_opaque" default="false">
+			If [code]true[/code], the alpha channel of [member area_texture] is ignored and the texture is treated as fully opaque. If [code]false[/code], the texture's color is multiplied by its alpha.
+			Enable this for textures whose alpha is meaningless, such as a [ViewportTexture] of a viewport with [member Viewport.transparent_bg] enabled, which has an alpha of [code]0.0[/code] wherever nothing is drawn.
+			[b]Note:[/b] This setting is not applied when baking a [LightmapGI].
 		</member>
 		<member name="light_size" type="float" setter="set_param" getter="get_param" overrides="Light3D" default="0.5" />
 		<member name="shadow_normal_bias" type="float" setter="set_param" getter="get_param" overrides="Light3D" default="1.0" />

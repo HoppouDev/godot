@@ -775,6 +775,8 @@ void RendererViewport::_draw_viewport(Viewport *p_viewport) {
 		RSG::utilities->capture_timestamp(rt_id);
 		timestamp_vp_map[rt_id] = p_viewport->self;
 	}
+
+	RSG::texture_storage->render_target_mark_drawn(p_viewport->render_target);
 }
 
 DisplayServerEnums::WindowID RendererViewport::_get_containing_window(Viewport *p_viewport) {

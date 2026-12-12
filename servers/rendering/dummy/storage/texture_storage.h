@@ -140,8 +140,8 @@ public:
 	virtual uint64_t texture_get_native_handle(RID p_texture, bool p_srgb = false) const override { return 0; }
 
 	/* AREA LIGHT ATLAS API */
-	virtual void texture_add_to_area_light_atlas(RID p_texture) override {}
-	virtual void texture_remove_from_area_light_atlas(RID p_texture) override {}
+	virtual void texture_add_to_area_light_atlas(RID p_texture, bool p_opaque) override {}
+	virtual void texture_remove_from_area_light_atlas(RID p_texture, bool p_opaque) override {}
 
 	/* DECAL API */
 	virtual RID decal_allocate() override { return RID(); }
@@ -185,6 +185,7 @@ public:
 	virtual bool render_target_get_direct_to_screen(RID p_render_target) const override { return false; }
 	virtual bool render_target_was_used(RID p_render_target) const override { return false; }
 	virtual void render_target_set_as_unused(RID p_render_target) override {}
+	virtual void render_target_mark_drawn(RID p_render_target) override {}
 	virtual void render_target_set_msaa(RID p_render_target, RSE::ViewportMSAA p_msaa) override {}
 	virtual RSE::ViewportMSAA render_target_get_msaa(RID p_render_target) const override { return RSE::VIEWPORT_MSAA_DISABLED; }
 	virtual void render_target_set_msaa_needs_resolve(RID p_render_target, bool p_needs_resolve) override {}

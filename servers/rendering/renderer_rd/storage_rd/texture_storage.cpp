@@ -976,6 +976,7 @@ void TextureStorage::texture_free(RID p_texture) {
 
 	decal_atlas_remove_texture(p_texture);
 	area_light_atlas_remove_texture(p_texture);
+	area_light_atlas_mark_dirty_on_texture(p_texture); // Its proxies are about to lose their texture.
 
 	for (int i = 0; i < t->proxies.size(); i++) {
 		Texture *p = texture_owner.get_or_null(t->proxies[i]);
@@ -983,6 +984,7 @@ void TextureStorage::texture_free(RID p_texture) {
 		p->proxy_to = RID();
 		p->rd_texture = RID();
 		p->rd_texture_srgb = RID();
+		p->render_target = nullptr;
 	}
 
 	texture_owner.free(p_texture);
@@ -1649,6 +1651,8 @@ void TextureStorage::_texture_2d_update(RID p_texture, const Ref<Image> &p_image
 	Ref<Image> validated = _validate_texture_format(p_image, f);
 
 	RD::get_singleton()->texture_update(tex->rd_texture, p_layer, validated->get_data());
+
+	area_light_atlas_mark_dirty_on_texture(p_texture);
 }
 
 void TextureStorage::texture_2d_update(RID p_texture, const Ref<Image> &p_image, int p_layer) {
@@ -1737,6 +1741,8 @@ void TextureStorage::texture_proxy_update(RID p_texture, RID p_proxy_to) {
 		tex->rd_view.format_override = tex->rd_format_srgb;
 		tex->rd_texture_srgb = RD::get_singleton()->texture_create_shared(tex->rd_view, proxy_to->rd_texture);
 	}
+
+	area_light_atlas_mark_dirty_on_texture(p_texture);
 }
 
 // Output textures in p_textures must ALL BE THE SAME SIZE
@@ -1888,6 +1894,7 @@ void TextureStorage::texture_drawable_blit_rect(const TypedArray<RID> &p_texture
 	i = 0;
 	while (i < p_textures.size()) {
 		decal_atlas_mark_draw_on_texture(p_textures[i]);
+		area_light_atlas_mark_dirty_on_texture(p_textures[i]);
 		i += 1;
 	}
 }
@@ -2155,6 +2162,7 @@ void TextureStorage::texture_replace_compatible(RID p_texture, RID p_by_texture)
 	texture_owner.free(p_by_texture);
 
 	decal_atlas_mark_dirty_on_texture(p_texture);
+	area_light_atlas_mark_dirty_on_texture(p_texture);
 }
 
 void TextureStorage::texture_set_size_override(RID p_texture, int p_width, int p_height) {
@@ -3475,28 +3483,85 @@ RID TextureStorage::area_light_atlas_get_texture() const {
 }
 
 void TextureStorage::area_light_atlas_mark_dirty_on_texture(RID p_texture) {
-	if (area_light_atlas.textures.has(p_texture)) {
-		//belongs to area light atlas..
+	if (area_light_atlas.textures.is_empty()) {
+		return;
+	}
 
-		area_light_atlas.dirty = true; //mark it dirty since it was most likely modified
+	// Proxies (such as ViewportTexture) show the contents of the texture they point to.
+	const Texture *tex = get_texture(p_texture);
+	for (KeyValue<AreaLightAtlas::Key, AreaLightAtlas::Texture> &E : area_light_atlas.textures) {
+		if (E.key.texture == p_texture || (tex && tex->proxies.has(E.key.texture))) {
+			E.value.dirty = true;
+			area_light_atlas.textures_dirty = true;
+		}
 	}
 }
 
+// Float formats hold linear values, every other format holds sRGB-encoded color.
+static bool _area_light_atlas_is_linear_format(Image::Format p_format) {
+	return (p_format >= Image::FORMAT_RF && p_format <= Image::FORMAT_RGBE9995) || p_format == Image::FORMAT_BPTC_RGBF || p_format == Image::FORMAT_BPTC_RGBFU || p_format == Image::FORMAT_ASTC_4x4_HDR || p_format == Image::FORMAT_ASTC_8x8_HDR || p_format == Image::FORMAT_ASTC_6x6_HDR;
+}
+
+bool TextureStorage::_area_light_atlas_is_source_valid(const Texture *p_texture) const {
+	// A proxy loses its texture when the render target it points to is freed or has no size.
+	if (!p_texture || !RD::get_singleton()->texture_is_valid(p_texture->rd_texture)) {
+		return false;
+	}
+	// Multiview render targets are 2D arrays, the atlas only copies 2D textures.
+	return RD::get_singleton()->texture_get_format(p_texture->rd_texture).array_layers == 1;
+}
+
 void TextureStorage::area_light_atlas_remove_texture(RID p_texture) {
-	if (area_light_atlas.textures.has(p_texture)) {
-		area_light_atlas.textures.erase(p_texture);
+	if (area_light_atlas.textures.erase({ p_texture, false })) {
+		area_light_atlas.dirty = true;
+	}
+	if (area_light_atlas.textures.erase({ p_texture, true })) {
+		area_light_atlas.dirty = true;
 	}
 }
 
 void TextureStorage::update_area_light_atlas() {
-	CopyEffects *copy_effects = CopyEffects::get_singleton();
-	ERR_FAIL_NULL(copy_effects);
+	if (!area_light_atlas.dirty && !area_light_atlas.textures_dirty) {
+		return; //nothing to do
+	}
+	ERR_FAIL_NULL(CopyEffects::get_singleton());
+
+	RENDER_TIMESTAMP("> Update Area Light Atlas");
 
 	if (!area_light_atlas.dirty) {
-		return; //nothing to do
+		// Only contents changed, keep the layout unless a source changed size or appeared or went away.
+		for (const KeyValue<AreaLightAtlas::Key, AreaLightAtlas::Texture> &E : area_light_atlas.textures) {
+			const Texture *src_tex = get_texture(E.key.texture);
+			if (E.value.dirty && (!src_tex || _area_light_atlas_is_source_valid(src_tex) != E.value.source_valid || Size2i(src_tex->width, src_tex->height) != E.value.source_size)) {
+				area_light_atlas.dirty = true;
+				break;
+			}
+		}
+	}
+
+	area_light_atlas.textures_dirty = false;
+
+	if (!area_light_atlas.dirty) {
+		RENDER_TIMESTAMP("Update Area Light Textures");
+		_area_light_atlas_draw_textures(false);
+		RENDER_TIMESTAMP("< Update Area Light Atlas");
+		return;
 	}
 
 	area_light_atlas.dirty = false;
+
+	RENDER_TIMESTAMP("Repack Area Light Atlas");
+
+	// Textures freed without texture_free() (such as the one passed to texture_replace()) leave stale keys.
+	LocalVector<AreaLightAtlas::Key> stale_keys;
+	for (const KeyValue<AreaLightAtlas::Key, AreaLightAtlas::Texture> &E : area_light_atlas.textures) {
+		if (!get_texture(E.key.texture)) {
+			stale_keys.push_back(E.key);
+		}
+	}
+	for (const AreaLightAtlas::Key &key : stale_keys) {
+		area_light_atlas.textures.erase(key);
+	}
 
 	if (area_light_atlas.texture.is_valid()) {
 		RD::get_singleton()->free_rid(area_light_atlas.texture);
@@ -3514,10 +3579,10 @@ void TextureStorage::update_area_light_atlas() {
 
 		int idx = 0;
 
-		for (const KeyValue<RID, AreaLightAtlas::Texture> &E : area_light_atlas.textures) {
+		for (const KeyValue<AreaLightAtlas::Key, AreaLightAtlas::Texture> &E : area_light_atlas.textures) {
 			AreaLightAtlas::SortItem &si = itemsv.write[idx];
 
-			Texture *src_tex = get_texture(E.key);
+			Texture *src_tex = get_texture(E.key.texture);
 			Vector2i b_size = Vector2i(Math::ceil(float(src_tex->width) / border), Math::ceil(float(src_tex->height) / border));
 			si.size.width = b_size.width + 1;
 			si.size.height = b_size.height + 1;
@@ -3609,6 +3674,10 @@ void TextureStorage::update_area_light_atlas() {
 			t->uv_rect.position /= Size2(area_light_atlas.size);
 			t->uv_rect.size = items[i].pixel_size;
 			t->uv_rect.size /= Size2(area_light_atlas.size);
+			const Texture *src_tex = get_texture(items[i].texture.texture);
+			t->source_size = Size2i(src_tex->width, src_tex->height);
+			t->source_valid = _area_light_atlas_is_source_valid(src_tex);
+			t->dirty = true;
 		}
 	} else {
 		//use border as size, so it at least has enough mipmaps
@@ -3655,28 +3724,61 @@ void TextureStorage::update_area_light_atlas() {
 			RD::get_singleton()->texture_clear(mm.texture, clear_color, 0, 1, 0, 1);
 		}
 	} else {
+		_area_light_atlas_draw_textures(true);
+	}
+
+	RENDER_TIMESTAMP("< Update Area Light Atlas");
+}
+
+void TextureStorage::_area_light_atlas_draw_textures(bool p_clear) {
+	CopyEffects *copy_effects = CopyEffects::get_singleton();
+	ERR_FAIL_NULL(copy_effects);
+
+	Color clear_color(0, 0, 0, 0);
+	{
 		// Copy to Mipmap 0 / framebuffer
 		Vector<Color> cc;
 		cc.push_back(clear_color);
 
+		// Entries without a usable source keep the cleared rect from the last repack.
+		for (KeyValue<AreaLightAtlas::Key, AreaLightAtlas::Texture> &E : area_light_atlas.textures) {
+			if (E.value.dirty && !_area_light_atlas_is_source_valid(get_texture(E.key.texture))) {
+				E.value.dirty = false;
+			}
+		}
+
 		// Make area light MIPs
 		const AreaLightAtlas::MipMap &mm0 = area_light_atlas.texture_mipmaps[0];
-		RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(mm0.fb, RD::DRAW_CLEAR_ALL, cc);
-		for (const KeyValue<RID, AreaLightAtlas::Texture> &E : area_light_atlas.textures) {
-			AreaLightAtlas::Texture *t = area_light_atlas.textures.getptr(E.key);
-			Texture *src_tex = get_texture(E.key);
-			Rect2 uv_rect = t->uv_rect;
+		// Without clearing, the rects of the entries that are not dirty keep their contents.
+		RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(mm0.fb, p_clear ? RD::DRAW_CLEAR_ALL : RD::DRAW_DEFAULT_ALL, cc);
+		for (const KeyValue<AreaLightAtlas::Key, AreaLightAtlas::Texture> &E : area_light_atlas.textures) {
+			if (!E.value.dirty) {
+				continue;
+			}
+			Texture *src_tex = get_texture(E.key.texture);
+			Rect2 uv_rect = E.value.uv_rect;
 
-			copy_effects->copy_to_atlas_fb(src_tex->rd_texture_srgb, mm0.fb, uv_rect, draw_list);
+			// sRGB data is decoded by the sRGB view when there is one, otherwise by the copy shader.
+			bool src_is_linear = _area_light_atlas_is_linear_format(src_tex->format);
+			bool use_srgb_view = !src_is_linear && RD::get_singleton()->texture_is_valid(src_tex->rd_texture_srgb);
+			RID src_rd_texture = use_srgb_view ? src_tex->rd_texture_srgb : src_tex->rd_texture;
+			copy_effects->copy_to_atlas_fb(src_rd_texture, mm0.fb, uv_rect, draw_list, false, false, E.key.opaque, !src_is_linear && !use_srgb_view);
 		}
 		RD::get_singleton()->draw_list_end();
 
 		// Copy blurred mipmaps
-		for (const KeyValue<RID, AreaLightAtlas::Texture> &E : area_light_atlas.textures) {
+		for (KeyValue<AreaLightAtlas::Key, AreaLightAtlas::Texture> &E : area_light_atlas.textures) {
+			if (!E.value.dirty) {
+				continue;
+			}
+			E.value.dirty = false;
+
 			Vector<RID> blur_textures;
 			RID prev_blur_texture;
-			AreaLightAtlas::Texture *t = area_light_atlas.textures.getptr(E.key);
+			AreaLightAtlas::Texture *t = &E.value;
 			Rect2 uv_rect = t->uv_rect;
+			Texture *src_tex = get_texture(E.key.texture);
+			bool src_is_linear = _area_light_atlas_is_linear_format(src_tex->format);
 
 			for (int i = 0; i < area_light_atlas.texture_mipmaps.size(); i++) {
 				Vector2i mip_size = area_light_atlas.size / pow(2, i);
@@ -3685,7 +3787,6 @@ void TextureStorage::update_area_light_atlas() {
 					break; // already too small
 				}
 				Rect2i uv_recti = Rect2i(uv_rect.position * mip_size, uv_rect.size * mip_size);
-				Texture *src_tex = get_texture(E.key);
 
 				if (i == 0 && mip_tex_size.width == src_tex->width && mip_tex_size.height == src_tex->height) {
 					prev_blur_texture = src_tex->rd_texture;
@@ -3719,7 +3820,7 @@ void TextureStorage::update_area_light_atlas() {
 							copy_effects->gaussian_blur_raster(prev_blur_texture, blur_tex, copy_rect, mip_tex_size);
 						}
 
-						copy_effects->copy_to_fb_rect(blur_tex, mm.fb, uv_recti, false, false, false, false, RID(), false, false, true);
+						copy_effects->copy_to_fb_rect(blur_tex, mm.fb, uv_recti, false, false, false, false, RID(), false, E.key.opaque, !src_is_linear);
 						prev_blur_texture = blur_tex;
 					}
 				}
@@ -3731,24 +3832,28 @@ void TextureStorage::update_area_light_atlas() {
 	}
 }
 
-void TextureStorage::texture_add_to_area_light_atlas(RID p_texture) {
-	if (!area_light_atlas.textures.has(p_texture)) {
+void TextureStorage::texture_add_to_area_light_atlas(RID p_texture, bool p_opaque) {
+	AreaLightAtlas::Key key = { p_texture, p_opaque };
+	if (!area_light_atlas.textures.has(key)) {
 		AreaLightAtlas::Texture t;
 		t.users = 1;
-		area_light_atlas.textures[p_texture] = t;
+		area_light_atlas.textures[key] = t;
 		area_light_atlas.dirty = true;
 	} else {
-		AreaLightAtlas::Texture *t = area_light_atlas.textures.getptr(p_texture);
+		AreaLightAtlas::Texture *t = area_light_atlas.textures.getptr(key);
 		t->users++;
 	}
 }
 
-void TextureStorage::texture_remove_from_area_light_atlas(RID p_texture) {
-	AreaLightAtlas::Texture *t = area_light_atlas.textures.getptr(p_texture);
-	ERR_FAIL_NULL(t);
+void TextureStorage::texture_remove_from_area_light_atlas(RID p_texture, bool p_opaque) {
+	AreaLightAtlas::Texture *t = area_light_atlas.textures.getptr({ p_texture, p_opaque });
+	if (!t) {
+		return; // Already removed when the texture was freed.
+	}
 	t->users--;
 	if (t->users == 0) {
-		area_light_atlas.textures.erase(p_texture);
+		area_light_atlas.textures.erase({ p_texture, p_opaque });
+		area_light_atlas.dirty = true;
 	}
 }
 
@@ -4481,6 +4586,7 @@ void TextureStorage::_update_render_target(RenderTarget *rt) {
 	_clear_render_target(rt);
 
 	if (rt->size.width == 0 || rt->size.height == 0) {
+		area_light_atlas_mark_dirty_on_texture(rt->texture); // Its proxies lost their texture.
 		return;
 	}
 
@@ -4828,6 +4934,18 @@ void TextureStorage::render_target_set_as_unused(RID p_render_target) {
 	RenderTarget *rt = render_target_owner.get_or_null(p_render_target);
 	ERR_FAIL_NULL(rt);
 	rt->was_used = false;
+}
+
+void TextureStorage::render_target_mark_drawn(RID p_render_target) {
+	RenderTarget *rt = render_target_owner.get_or_null(p_render_target);
+	ERR_FAIL_NULL(rt);
+	if (area_light_atlas.textures.is_empty() || rt->texture.is_null()) {
+		return;
+	}
+
+	area_light_atlas_mark_dirty_on_texture(rt->texture);
+	// Update now, so viewports drawn later in this frame are lit by the new contents.
+	update_area_light_atlas();
 }
 
 void TextureStorage::render_target_set_msaa(RID p_render_target, RSE::ViewportMSAA p_msaa) {
