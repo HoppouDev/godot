@@ -100,13 +100,19 @@ TEST_CASE("[TemporalShadows] Fewer candidates than slots") {
 	}
 }
 
-TEST_CASE("[TemporalShadows] Ties are deterministic") {
-	TemporalShadows::SlotCandidate candidates[] = { { light(1), 0.5 }, { light(2), 0.5 }, { light(3), 0.5 } };
+TEST_CASE("[TemporalShadows] Ties don't depend on the candidate order") {
+	TemporalShadows::SlotCandidate candidates[] = { { light(3), 0.5 }, { light(1), 0.5 }, { light(2), 0.5 } };
 	RID slots[2];
 	TemporalShadows::assign_slots(candidates, 3, slots, 2);
 
-	CHECK_MESSAGE(slots[0] == light(1), "Ties should keep the candidate order.");
+	CHECK_MESSAGE(slots[0] == light(1), "Ties should go to the light created first.");
 	CHECK(slots[1] == light(2));
+
+	TemporalShadows::SlotCandidate reordered[] = { { light(2), 0.5 }, { light(3), 0.5 }, { light(1), 0.5 } };
+	RID other_slots[2];
+	TemporalShadows::assign_slots(reordered, 3, other_slots, 2);
+	CHECK(other_slots[0] == light(1));
+	CHECK(other_slots[1] == light(2));
 }
 
 TEST_CASE("[TemporalShadows] Brightness ranks lights that cover the whole screen") {
@@ -121,6 +127,43 @@ TEST_CASE("[TemporalShadows] Brightness ranks lights that cover the whole screen
 TEST_CASE("[TemporalShadows] Lights that add no light score 0") {
 	CHECK(TemporalShadows::get_score(1.0, 0.0, 4.0) == 0.0);
 	CHECK(TemporalShadows::get_score(1.0, 0.0, 0.0) == 0.0);
+}
+
+TEST_CASE("[TemporalShadows] Attenuation over the visible surfaces") {
+	TemporalShadows::LightReach omni;
+	omni.range = 10.0;
+
+	const Vector3 near_points[] = { Vector3(1, 0, 0), Vector3(0, 2, 0) };
+	const Vector3 far_points[] = { Vector3(6, 0, 0), Vector3(0, 7, 0) };
+	uint32_t reached = 0;
+	const float near_attenuation = TemporalShadows::get_mean_attenuation(omni, near_points, 2, reached);
+	CHECK(reached == 2);
+	const float far_attenuation = TemporalShadows::get_mean_attenuation(omni, far_points, 2, reached);
+	CHECK(reached == 2);
+	CHECK_MESSAGE(near_attenuation > far_attenuation, "Lights near what's visible should rank higher.");
+
+	const Vector3 out_of_range[] = { Vector3(11, 0, 0), Vector3(0, -20, 0) };
+	CHECK(TemporalShadows::get_mean_attenuation(omni, out_of_range, 2, reached) == 0.0);
+	CHECK(reached == 0);
+}
+
+TEST_CASE("[TemporalShadows] Spot and area lights only reach the points they face") {
+	const Vector3 points[] = { Vector3(0, 0, -3), Vector3(0, 0, 3), Vector3(3, 0, -0.5) };
+	uint32_t reached = 0;
+
+	TemporalShadows::LightReach spot;
+	spot.range = 10.0;
+	spot.direction = Vector3(0, 0, -1);
+	spot.cos_cone = Math::cos(Math::deg_to_rad(45.0));
+	TemporalShadows::get_mean_attenuation(spot, points, 3, reached);
+	CHECK_MESSAGE(reached == 1, "Only the point inside the cone is lit.");
+
+	TemporalShadows::LightReach area;
+	area.range = 10.0;
+	area.direction = Vector3(0, 0, -1);
+	area.front_only = true;
+	TemporalShadows::get_mean_attenuation(area, points, 3, reached);
+	CHECK_MESSAGE(reached == 2, "Only the points in front of the light are lit.");
 }
 
 } // namespace TestTemporalShadows

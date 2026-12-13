@@ -48,9 +48,9 @@ layout(push_constant, std430) uniform Params {
 	uint view;
 	uint layer;
 	uint scale; // Screen pixels per texel along each axis: 1 at full resolution, 2 at half resolution.
+	uint write_probe;
 	uint pad0;
 	uint pad1;
-	uint pad2;
 
 #ifdef MODE_MASK
 	uint light_type;
@@ -93,6 +93,14 @@ ivec2 texel_to_screen(ivec2 p_texel) {
 
 layout(r32f, set = 0, binding = 3) uniform restrict writeonly image2DArray linear_depth_image;
 
+// Visible surfaces sampled on a grid, see TemporalShadows::PROBE_WIDTH.
+#define PROBE_SIZE ivec2(64, 36)
+
+layout(set = 0, binding = 4, std430) restrict writeonly buffer Probe {
+	vec4 points[];
+}
+probe;
+
 void main() {
 	ivec2 pos = ivec2(gl_GlobalInvocationID.xy);
 	if (any(greaterThanEqual(pos, get_texel_count()))) {
@@ -102,8 +110,18 @@ void main() {
 	ivec2 screen_pos = texel_to_screen(pos);
 	float depth = read_depth(screen_pos);
 	// Reverse-Z: a depth of 0 is the far plane, which is the sky. Store 0 so it never matches.
-	float linear_depth = depth > 0.0 ? -reconstruct_view_pos(screen_pos, depth).z : 0.0;
+	vec3 view_pos = reconstruct_view_pos(screen_pos, depth);
+	float linear_depth = depth > 0.0 ? -view_pos.z : 0.0;
 	imageStore(linear_depth_image, ivec3(pos, params.view), vec4(linear_depth));
+
+	if (params.write_probe != 0) {
+		// The texel at the center of each cell of the grid writes its point.
+		ivec2 cell = pos * PROBE_SIZE / get_texel_count();
+		ivec2 center = (cell * 2 + 1) * get_texel_count() / (PROBE_SIZE * 2);
+		if (pos == center) {
+			probe.points[cell.y * PROBE_SIZE.x + cell.x] = depth > 0.0 ? vec4(view_pos, 1.0) : vec4(0.0);
+		}
+	}
 }
 
 #endif // MODE_DEPTH

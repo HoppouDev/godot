@@ -41,6 +41,57 @@ using namespace RendererRD;
 #define RB_TEMPORAL_SHADOWS_DEPTH0 SNAME("depth0")
 #define RB_TEMPORAL_SHADOWS_DEPTH1 SNAME("depth1")
 
+uint32_t TemporalShadows::get_probe_buffer_size() {
+	return PROBE_WIDTH * PROBE_HEIGHT * 4 * sizeof(float);
+}
+
+bool TemporalShadows::is_probe_written(const Size2i &p_screen_size) {
+	// With fewer than two texels per cell, some cells have no texel at their center.
+	return p_screen_size.width >= int(PROBE_WIDTH * 2) && p_screen_size.height >= int(PROBE_HEIGHT * 2);
+}
+
+float TemporalShadows::get_mean_attenuation(const LightReach &p_light, const Vector3 *p_points, uint32_t p_point_count, uint32_t &r_reached) {
+	r_reached = 0;
+	if (p_light.range <= 0.0) {
+		return 0.0;
+	}
+	// The distance attenuation grows without bound near the light, so points closer than this count
+	// as if they were this far. A few points next to the light shouldn't decide its rank.
+	const float min_distance = 0.05 * p_light.range;
+	float sum = 0.0;
+	for (uint32_t i = 0; i < p_point_count; i++) {
+		const Vector3 to_point = p_points[i] - p_light.position;
+		const float distance = to_point.length();
+		if (distance >= p_light.range) {
+			continue;
+		}
+		float attenuation = 1.0;
+		if (distance > 0.0 && (p_light.front_only || p_light.cos_cone > -1.0)) {
+			const float cos_angle = p_light.direction.dot(to_point / distance);
+			if (p_light.front_only && cos_angle <= 0.0) {
+				continue;
+			}
+			if (p_light.cos_cone > -1.0) {
+				if (cos_angle <= p_light.cos_cone) {
+					continue;
+				}
+				// The cone falloff of the scene shaders.
+				const float rim = MAX(1e-4f, (1.0f - cos_angle) / (1.0f - p_light.cos_cone));
+				attenuation = 1.0 - Math::pow(rim, p_light.cone_attenuation);
+			}
+		}
+		// get_omni_attenuation() of the scene shaders.
+		float nd = distance / p_light.range;
+		nd *= nd;
+		nd *= nd;
+		nd = MAX(1.0f - nd, 0.0f);
+		attenuation *= nd * nd * Math::pow(MAX(distance, min_distance), -p_light.attenuation);
+		sum += attenuation;
+		r_reached++;
+	}
+	return r_reached > 0 ? sum / r_reached : 0.0;
+}
+
 float TemporalShadows::get_score(float p_coverage, float p_brightness, float p_max_brightness) {
 	if (p_brightness <= 0.0 || p_max_brightness <= 0.0) {
 		return 0.0;
@@ -54,10 +105,12 @@ void TemporalShadows::assign_slots(const SlotCandidate *p_candidates, uint32_t p
 	struct RankedCandidate {
 		uint32_t index = 0;
 		float score = 0.0;
+		uint64_t id = 0;
 
 		bool operator<(const RankedCandidate &p_other) const {
-			// Highest score first. Ties keep the candidate order, so the result doesn't depend on the sort.
-			return score > p_other.score || (score == p_other.score && index < p_other.index);
+			// Highest score first. Ties go to the light created first, which doesn't change from frame to
+			// frame like the order of the candidates can.
+			return score > p_other.score || (score == p_other.score && id < p_other.id);
 		}
 	};
 
@@ -71,7 +124,7 @@ void TemporalShadows::assign_slots(const SlotCandidate *p_candidates, uint32_t p
 				break;
 			}
 		}
-		ranked[i] = { i, score };
+		ranked[i] = { i, score, p_candidates[i].light_instance.get_id() };
 	}
 	ranked.sort();
 
@@ -319,9 +372,13 @@ void TemporalShadows::process(Ref<RenderSceneBuffersRD> p_render_buffers, const 
 			push_constant.rect_size[0] = size.width;
 			push_constant.rect_size[1] = size.height;
 
+			// The full resolution tier writes the probe points, when there are enough texels for every point.
+			push_constant.write_probe = p_params.tier == TIER_FULL_RESOLUTION && v == 0 && is_probe_written(screen_size);
+
 			RD::Uniform u_linear_depth(RD::UNIFORM_TYPE_IMAGE, 3, linear_depth);
+			RD::Uniform u_probe(RD::UNIFORM_TYPE_STORAGE_BUFFER, 4, p_params.probe_buffer);
 			rd->compute_list_bind_compute_pipeline(compute_list, pipelines[MODE_DEPTH]);
-			rd->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(depth_shader, 0, u_scene_data, u_nearest_sampler, u_depth_buffer, u_linear_depth), 0);
+			rd->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(depth_shader, 0, u_scene_data, u_nearest_sampler, u_depth_buffer, u_linear_depth, u_probe), 0);
 			rd->compute_list_set_push_constant(compute_list, &push_constant, sizeof(PushConstant));
 			rd->compute_list_dispatch_threads(compute_list, size.width, size.height, 1);
 			rd->compute_list_add_barrier(compute_list);

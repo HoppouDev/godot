@@ -67,6 +67,28 @@ public:
 		float score = 0.0;
 	};
 
+	// The depth pass also samples the visible surfaces on a grid of PROBE_WIDTH by PROBE_HEIGHT points of the
+	// first view, as view-space positions with w = 1, or w = 0 for the sky. Reading them back tells how much
+	// light each light casts on what is on screen.
+	static constexpr uint32_t PROBE_WIDTH = 64;
+	static constexpr uint32_t PROBE_HEIGHT = 36;
+	static uint32_t get_probe_buffer_size();
+	// Whether process() writes the probe points for a screen of p_screen_size pixels.
+	static bool is_probe_written(const Size2i &p_screen_size);
+
+	// Where a positional light reaches, to evaluate its attenuation like the scene shaders do.
+	struct LightReach {
+		Vector3 position;
+		Vector3 direction; // The direction the light faces, for spot and area lights.
+		float range = 0.0;
+		float attenuation = 1.0; // The decay exponent of the distance attenuation.
+		float cos_cone = -1.0; // Spot lights only light points within this cone.
+		float cone_attenuation = 1.0;
+		bool front_only = false; // Area lights only light points in front of them.
+	};
+	// The mean attenuation of p_light over the points it reaches, and how many points that is.
+	static float get_mean_attenuation(const LightReach &p_light, const Vector3 *p_points, uint32_t p_point_count, uint32_t &r_reached);
+
 	// The score of a light whose shadow covers p_coverage of the screen (0 to 1) and that is p_brightness
 	// bright, where the brightest light of its kind is p_max_brightness bright. Coverage alone can't rank
 	// lights that cover the whole screen, and the dithering of a dim light's shadow is less visible.
@@ -99,6 +121,7 @@ public:
 		RID spot_light_buffer;
 		RID area_light_buffer;
 		RID directional_light_buffer;
+		RID probe_buffer; // Created with get_probe_buffer_size(), one per viewport.
 
 		RID normal_roughness[RendererSceneRender::MAX_RENDER_VIEWS]; // One per view.
 		Transform3D view_to_prev_view; // From the current to the previous camera space.
@@ -151,7 +174,8 @@ private:
 		uint32_t view;
 		uint32_t layer;
 		uint32_t scale; // Screen pixels per texel of the tier's buffers, along each axis.
-		uint32_t pad[3];
+		uint32_t write_probe; // Whether the depth pass writes the probe points.
+		uint32_t pad[2];
 	};
 
 	struct MaskPushConstant {

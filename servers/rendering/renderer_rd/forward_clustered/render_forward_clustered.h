@@ -124,6 +124,10 @@ public:
 			bool slot_reset[RenderDataRD::MAX_TEMPORAL_SHADOW_SLOTS] = {};
 			Transform3D slot_prev_light_transforms[RenderDataRD::MAX_TEMPORAL_SHADOW_SLOTS]; // To follow moving lights.
 			RID resolve_uniform_buffers[RendererRD::TemporalShadows::TIER_MAX];
+			RID probe_buffer;
+			// The visible surfaces, in world space, from the probe of a few frames ago. Empty until it's read back.
+			LocalVector<Vector3> probe_points;
+			uint32_t probe_sample_count = 0; // Probe samples, including those that hit the sky.
 
 			uint64_t last_frame = 0; // Frame number of the last frame rendered with temporal shadows.
 			uint32_t frame = 0; // Frames rendered with temporal shadows, which varies the shadow noise.
@@ -820,6 +824,7 @@ private:
 	void _pre_opaque_render(RenderDataRD *p_render_data, bool p_use_ssao, bool p_use_ssil, bool p_use_ssr, bool p_use_sscs, bool p_use_gi, const RID *p_normal_roughness_slices, const RID *p_voxel_gi_buffer_slices);
 	bool _update_temporal_shadow_slots(RenderDataRD *p_render_data, Ref<RenderBufferDataForwardClustered> &p_rb_data);
 	void _process_temporal_shadows(RenderDataRD *p_render_data, const RID *p_normal_roughness_slices);
+	static void _temporal_shadow_probe_received(const Vector<uint8_t> &p_data, Ref<RenderBufferDataForwardClustered> p_rb_data, const Transform3D &p_cam_transform);
 	void _process_sss(Ref<RenderSceneBuffersRD> p_render_buffers, const Projection &p_camera);
 
 	/* Debug */

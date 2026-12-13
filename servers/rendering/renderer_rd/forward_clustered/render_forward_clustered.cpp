@@ -31,6 +31,7 @@
 #include "render_forward_clustered.h"
 
 #include "core/config/project_settings.h"
+#include "core/object/callable_mp.h"
 #include "servers/rendering/renderer_rd/environment/fog.h"
 #include "servers/rendering/renderer_rd/framebuffer_cache_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/light_storage.h"
@@ -131,6 +132,9 @@ void RenderForwardClustered::RenderBufferDataForwardClustered::free_data() {
 		if (uniform_buffer.is_valid()) {
 			RD::get_singleton()->free_rid(uniform_buffer);
 		}
+	}
+	if (temporal_shadows.probe_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(temporal_shadows.probe_buffer);
 	}
 	temporal_shadows = TemporalShadowsData();
 
@@ -1633,6 +1637,9 @@ bool RenderForwardClustered::_update_temporal_shadow_slots(RenderDataRD *p_rende
 	// The brightest directional and positional lights. The two kinds aren't compared, as their energy
 	// has different units with physical light units.
 	float max_brightness[2] = {};
+	// A light whose rect covers this many probe samples but reaches none of their surfaces lights nothing visible.
+	const float probe_cell_area = float(screen_size.width * screen_size.height) / float(RendererRD::TemporalShadows::PROBE_WIDTH * RendererRD::TemporalShadows::PROBE_HEIGHT);
+	const bool has_probe = ts.probe_sample_count > 0;
 	const bool physical_light_units = is_using_physical_light_units();
 	uint32_t directional_index = 0;
 	for (uint32_t i = 0; i < p_render_data->lights->size(); i++) {
@@ -1699,6 +1706,36 @@ bool RenderForwardClustered::_update_temporal_shadow_slots(RenderDataRD *p_rende
 				continue;
 			}
 			coverage = float(rect.get_area()) / float(screen_size.width * screen_size.height);
+
+			// How much light reaches what's on screen: the mean attenuation over the visible surfaces the light
+			// reaches. Without them, the attenuation halfway through the range stands in.
+			const Transform3D light_transform = light_storage->light_instance_get_base_transform(light_instance);
+			RendererRD::TemporalShadows::LightReach reach;
+			reach.position = light_transform.origin;
+			reach.direction = -light_transform.basis.get_column(2).normalized();
+			reach.range = radius;
+			reach.attenuation = light_storage->light_get_param(light, RSE::LIGHT_PARAM_ATTENUATION);
+			if (type == RSE::LIGHT_SPOT) {
+				reach.cos_cone = Math::cos(Math::deg_to_rad(light_storage->light_get_param(light, RSE::LIGHT_PARAM_SPOT_ANGLE)));
+				reach.cone_attenuation = light_storage->light_get_param(light, RSE::LIGHT_PARAM_SPOT_ATTENUATION);
+			} else if (type == RSE::LIGHT_AREA) {
+				reach.front_only = true;
+				if (light_storage->light_area_get_normalize_energy(light)) {
+					const Vector2 area_size = light_storage->light_area_get_size(light);
+					brightness /= MAX(area_size.x * area_size.y, 0.0001f);
+				}
+			}
+			uint32_t reached = 0;
+			float attenuation = has_probe ? RendererRD::TemporalShadows::get_mean_attenuation(reach, ts.probe_points.ptr(), ts.probe_points.size(), reached) : 0.0;
+			if (reached == 0) {
+				if (has_probe && rect.get_area() >= 4.0 * probe_cell_area) {
+					// The light covers enough of the screen to reach some probe samples, so it reaches nothing visible.
+					continue;
+				}
+				const Vector3 halfway = reach.position + (reach.cos_cone > -1.0 || reach.front_only ? reach.direction : Vector3(0, 0, -1)) * radius * 0.5;
+				attenuation = RendererRD::TemporalShadows::get_mean_attenuation(reach, &halfway, 1, reached);
+			}
+			brightness *= attenuation;
 		}
 
 		// The score needs the brightest light, so it's computed below.
@@ -1843,8 +1880,13 @@ void RenderForwardClustered::_process_temporal_shadows(RenderDataRD *p_render_da
 	ts.history_index = 1 - ts.history_index;
 	ts.frame++;
 
+	if (ts.probe_buffer.is_null()) {
+		ts.probe_buffer = RD::get_singleton()->storage_buffer_create(TemporalShadows::get_probe_buffer_size());
+	}
+
 	TemporalShadows::ProcessParams params;
 	params.scene_uniform_buffer = p_render_data->scene_data->get_uniform_buffer();
+	params.probe_buffer = ts.probe_buffer;
 	params.shadow_sampler = shadow_sampler;
 	params.shadow_atlas = light_storage->owns_shadow_atlas(p_render_data->shadow_atlas) ? light_storage->shadow_atlas_get_texture(p_render_data->shadow_atlas) : RID();
 	if (params.shadow_atlas.is_null()) {
@@ -1903,7 +1945,29 @@ void RenderForwardClustered::_process_temporal_shadows(RenderDataRD *p_render_da
 		temporal_shadows->process(rb, params);
 	}
 
+	// The probe arrives a few frames later, and ranks the lights from then on.
+	if (slot_counts[TemporalShadows::TIER_FULL_RESOLUTION] > 0 && TemporalShadows::is_probe_written(rb->get_internal_size())) {
+		RD::get_singleton()->buffer_get_data_async(ts.probe_buffer, callable_mp_static(&RenderForwardClustered::_temporal_shadow_probe_received).bind(rb_data, p_render_data->scene_data->cam_transform));
+	}
+
 	RD::get_singleton()->draw_command_end_label();
+}
+
+void RenderForwardClustered::_temporal_shadow_probe_received(const Vector<uint8_t> &p_data, Ref<RenderBufferDataForwardClustered> p_rb_data, const Transform3D &p_cam_transform) {
+	using TemporalShadows = RendererRD::TemporalShadows;
+	ERR_FAIL_COND(p_rb_data.is_null() || p_data.size() < int(TemporalShadows::get_probe_buffer_size()));
+	RenderBufferDataForwardClustered::TemporalShadowsData &ts = p_rb_data->temporal_shadows;
+
+	const float *points = reinterpret_cast<const float *>(p_data.ptr());
+	ts.probe_sample_count = TemporalShadows::PROBE_WIDTH * TemporalShadows::PROBE_HEIGHT;
+	ts.probe_points.clear();
+	for (uint32_t i = 0; i < ts.probe_sample_count; i++) {
+		const float *point = points + i * 4;
+		// The sky has a w of 0.
+		if (point[3] > 0.5) {
+			ts.probe_points.push_back(p_cam_transform.xform(Vector3(point[0], point[1], point[2])));
+		}
+	}
 }
 
 void RenderForwardClustered::_process_sscs(Ref<RenderSceneBuffersRD> p_render_buffers, const Projection *p_projections, const Transform3D &p_transform, const LocalVector<int> &p_contact_shadows, const RenderShadowData *p_render_shadows, const float p_taa_frame_count) {
