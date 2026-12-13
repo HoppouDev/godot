@@ -486,7 +486,7 @@
 			Only the shadows of up to 4 lights are accumulated, chosen by how much of the screen they cover. Other lights and transparent objects keep the regular shadow filtering.
 			This has no effect while [member use_taa] or a temporal 3D scaling mode (FSR 2 or MetalFX Temporal) is enabled, as those already accumulate the shadow noise.
 			[b]Note:[/b] Only supported in the Forward+ renderer.
-			See also [method RenderingServer.viewport_set_use_temporal_shadows].
+			See also [member ProjectSettings.rendering/lights_and_shadows/use_temporal_shadows] and [method RenderingServer.viewport_set_use_temporal_shadows].
 		</member>
 		<member name="use_xr" type="bool" setter="set_use_xr" getter="is_using_xr" default="false">
 			If [code]true[/code], the viewport will use the primary XR interface to render XR output. When applicable this can result in a stereoscopic image and the resulting render being output to a headset.

@@ -4555,7 +4555,7 @@
 			<param index="0" name="viewport" type="RID" />
 			<param index="1" name="enable" type="bool" />
 			<description>
-				If [code]true[/code], soft shadows are accumulated over several frames to hide the noise of their filtering. Equivalent to [member Viewport.use_temporal_shadows].
+				If [code]true[/code], soft shadows are accumulated over several frames to hide the noise of their filtering. Equivalent to [member ProjectSettings.rendering/lights_and_shadows/use_temporal_shadows] or [member Viewport.use_temporal_shadows].
 			</description>
 		</method>
 		<method name="viewport_set_use_xr">

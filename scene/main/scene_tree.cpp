@@ -2158,6 +2158,9 @@ SceneTree::SceneTree() {
 	const bool use_taa = GLOBAL_DEF_BASIC("rendering/anti_aliasing/quality/use_taa", false);
 	root->set_use_taa(use_taa);
 
+	const bool use_temporal_shadows = GLOBAL_DEF("rendering/lights_and_shadows/use_temporal_shadows", false);
+	root->set_use_temporal_shadows(use_temporal_shadows);
+
 	const bool use_debanding = GLOBAL_GET("rendering/anti_aliasing/quality/use_debanding");
 	root->set_use_debanding(use_debanding);
 
