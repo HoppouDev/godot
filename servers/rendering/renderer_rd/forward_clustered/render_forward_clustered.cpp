@@ -1627,6 +1627,13 @@ bool RenderForwardClustered::_update_temporal_shadow_slots(RenderDataRD *p_rende
 
 	LocalVector<RendererRD::TemporalShadows::SlotCandidate> candidates;
 	LocalVector<Rect2i> candidate_rects;
+	LocalVector<float> candidate_coverage;
+	LocalVector<float> candidate_brightness;
+	LocalVector<bool> candidate_directional;
+	// The brightest directional and positional lights. The two kinds aren't compared, as their energy
+	// has different units with physical light units.
+	float max_brightness[2] = {};
+	const bool physical_light_units = is_using_physical_light_units();
 	uint32_t directional_index = 0;
 	for (uint32_t i = 0; i < p_render_data->lights->size(); i++) {
 		const RID light_instance = (*p_render_data->lights)[i];
@@ -1651,11 +1658,28 @@ bool RenderForwardClustered::_update_temporal_shadow_slots(RenderDataRD *p_rende
 			continue;
 		}
 
+		// Like update_light_buffers(), without the exposure, which is the same for every light. Lights that add
+		// no light have no visible shadow.
+		float brightness = Math::abs(light_storage->light_get_param(light, RSE::LIGHT_PARAM_ENERGY)) * light_storage->light_get_param(light, RSE::LIGHT_PARAM_SHADOW_OPACITY) * light_storage->light_get_color(light).srgb_to_linear().get_luminance();
+		if (physical_light_units) {
+			brightness *= light_storage->light_get_param(light, RSE::LIGHT_PARAM_INTENSITY);
+			if (type == RSE::LIGHT_OMNI) {
+				brightness *= 1.0 / (Math::PI * 4.0);
+			} else if (type == RSE::LIGHT_AREA) {
+				brightness *= 1.0 / (Math::PI * 2.0);
+			} else if (type == RSE::LIGHT_SPOT) {
+				brightness *= 1.0 / Math::PI;
+			}
+		}
+		if (brightness <= 0.0) {
+			continue;
+		}
+
 		Rect2i rect = Rect2i(Point2i(), screen_size);
-		float score;
+		float coverage;
 		if (directional) {
 			// Positional lights are preferred, so a directional light ranks like a positional light covering half the screen.
-			score = 0.5;
+			coverage = 0.5;
 		} else {
 			if (!light_storage->shadow_atlas_owns_light_instance(p_render_data->shadow_atlas, light_instance)) {
 				continue;
@@ -1674,11 +1698,20 @@ bool RenderForwardClustered::_update_temporal_shadow_slots(RenderDataRD *p_rende
 			if (!rect.has_area()) {
 				continue;
 			}
-			score = float(rect.get_area()) / float(screen_size.width * screen_size.height);
+			coverage = float(rect.get_area()) / float(screen_size.width * screen_size.height);
 		}
 
-		candidates.push_back({ light_instance, score });
+		// The score needs the brightest light, so it's computed below.
+		candidates.push_back({ light_instance, 0.0 });
 		candidate_rects.push_back(rect);
+		candidate_coverage.push_back(coverage);
+		candidate_brightness.push_back(brightness);
+		candidate_directional.push_back(directional);
+		max_brightness[directional] = MAX(max_brightness[directional], brightness);
+	}
+
+	for (uint32_t i = 0; i < candidates.size(); i++) {
+		candidates[i].score = RendererRD::TemporalShadows::get_score(candidate_coverage[i], candidate_brightness[i], max_brightness[candidate_directional[i]]);
 	}
 
 	RID prev_slot_lights[RenderDataRD::MAX_TEMPORAL_SHADOW_SLOTS];

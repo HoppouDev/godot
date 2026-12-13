@@ -41,6 +41,15 @@ using namespace RendererRD;
 #define RB_TEMPORAL_SHADOWS_DEPTH0 SNAME("depth0")
 #define RB_TEMPORAL_SHADOWS_DEPTH1 SNAME("depth1")
 
+float TemporalShadows::get_score(float p_coverage, float p_brightness, float p_max_brightness) {
+	if (p_brightness <= 0.0 || p_max_brightness <= 0.0) {
+		return 0.0;
+	}
+	// The square root keeps the brightness from outweighing the coverage: a light a quarter as bright
+	// counts like one covering half as much of the screen.
+	return p_coverage * Math::sqrt(MIN(p_brightness / p_max_brightness, 1.0f));
+}
+
 void TemporalShadows::assign_slots(const SlotCandidate *p_candidates, uint32_t p_candidate_count, RID *r_slots, uint32_t p_slot_count, float p_hysteresis) {
 	struct RankedCandidate {
 		uint32_t index = 0;

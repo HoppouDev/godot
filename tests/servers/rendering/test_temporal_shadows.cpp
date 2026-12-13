@@ -109,6 +109,20 @@ TEST_CASE("[TemporalShadows] Ties are deterministic") {
 	CHECK(slots[1] == light(2));
 }
 
+TEST_CASE("[TemporalShadows] Brightness ranks lights that cover the whole screen") {
+	const float bright = TemporalShadows::get_score(1.0, 4.0, 4.0);
+	const float dim = TemporalShadows::get_score(1.0, 1.0, 4.0);
+	CHECK(bright > dim);
+	CHECK(dim == doctest::Approx(0.5));
+	// A smaller but much brighter light can outrank a dim one that covers more of the screen.
+	CHECK(TemporalShadows::get_score(0.6, 4.0, 4.0) > TemporalShadows::get_score(1.0, 0.25, 4.0));
+}
+
+TEST_CASE("[TemporalShadows] Lights that add no light score 0") {
+	CHECK(TemporalShadows::get_score(1.0, 0.0, 4.0) == 0.0);
+	CHECK(TemporalShadows::get_score(1.0, 0.0, 0.0) == 0.0);
+}
+
 } // namespace TestTemporalShadows
 
 #endif // RD_ENABLED

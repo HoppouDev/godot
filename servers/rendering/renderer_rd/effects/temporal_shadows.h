@@ -67,6 +67,11 @@ public:
 		float score = 0.0;
 	};
 
+	// The score of a light whose shadow covers p_coverage of the screen (0 to 1) and that is p_brightness
+	// bright, where the brightest light of its kind is p_max_brightness bright. Coverage alone can't rank
+	// lights that cover the whole screen, and the dithering of a dim light's shadow is less visible.
+	static float get_score(float p_coverage, float p_brightness, float p_max_brightness);
+
 	// Assigns the candidates with the highest scores to slots, keeping lights in the slots they already have.
 	// The score of a light that already has a slot is multiplied by p_hysteresis, so slots don't flicker
 	// between lights with similar scores.
