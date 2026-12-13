@@ -4550,6 +4550,14 @@
 				If [code]true[/code], use temporal antialiasing. Equivalent to [member ProjectSettings.rendering/anti_aliasing/quality/use_taa] or [member Viewport.use_taa].
 			</description>
 		</method>
+		<method name="viewport_set_use_temporal_shadows">
+			<return type="void" />
+			<param index="0" name="viewport" type="RID" />
+			<param index="1" name="enable" type="bool" />
+			<description>
+				If [code]true[/code], soft shadows are accumulated over several frames to hide the noise of their filtering. Equivalent to [member Viewport.use_temporal_shadows].
+			</description>
+		</method>
 		<method name="viewport_set_use_xr">
 			<return type="void" />
 			<param index="0" name="viewport" type="RID" />

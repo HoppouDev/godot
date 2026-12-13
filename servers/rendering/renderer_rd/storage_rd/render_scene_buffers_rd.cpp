@@ -170,6 +170,7 @@ void RenderSceneBuffersRD::configure(const RenderSceneBuffersConfiguration *p_co
 	texture_mipmap_bias = p_config->get_texture_mipmap_bias();
 	anisotropic_filtering_level = p_config->get_anisotropic_filtering_level();
 	use_taa = p_config->get_use_taa();
+	use_temporal_shadows = p_config->get_use_temporal_shadows();
 	use_debanding = p_config->get_use_debanding();
 
 	ERR_FAIL_COND_MSG(view_count == 0, "Must have at least 1 view");
@@ -224,6 +225,7 @@ void RenderSceneBuffersRD::configure_for_reflections(const Size2i p_reflection_s
 	msaa_3d = RSE::VIEWPORT_MSAA_DISABLED;
 	screen_space_aa = RSE::VIEWPORT_SCREEN_SPACE_AA_DISABLED;
 	use_taa = false;
+	use_temporal_shadows = false;
 	use_debanding = false;
 	view_count = 1;
 
