@@ -1652,6 +1652,11 @@ bool RenderForwardClustered::_update_temporal_shadow_slots(RenderDataRD *p_rende
 			if (!light_storage->shadow_atlas_owns_light_instance(p_render_data->shadow_atlas, light_instance)) {
 				continue;
 			}
+			// update_light_buffers() drops the shadow of lights past their shadow fade distance.
+			const Vector3 light_origin = light_storage->light_instance_get_base_transform(light_instance).origin;
+			if (light_storage->light_is_distance_fade_enabled(light) && scene_data->cam_transform.origin.distance_to(light_origin) > light_storage->light_get_distance_fade_shadow(light) + light_storage->light_get_distance_fade_length(light)) {
+				continue;
+			}
 			float radius = light_storage->light_get_param(light, RSE::LIGHT_PARAM_RANGE);
 			if (type == RSE::LIGHT_AREA) {
 				radius += light_storage->light_area_get_size(light).length() * 0.5;
@@ -1689,10 +1694,9 @@ bool RenderForwardClustered::_update_temporal_shadow_slots(RenderDataRD *p_rende
 			}
 		}
 
-		// Shadow parameter changes invalidate the history.
-		const uint64_t version = light_storage->light_get_version(light_storage->light_instance_get_base_light(ts.slot_lights[s]));
-		ts.slot_reset[s] = reset_all || prev_slot_lights[s] != ts.slot_lights[s] || ts.slot_light_versions[s] != version;
-		ts.slot_light_versions[s] = version;
+		// Changes of the light's parameters don't reset the history: clamping it adapts within a few frames,
+		// while resetting would keep animated lights noisy.
+		ts.slot_reset[s] = reset_all || prev_slot_lights[s] != ts.slot_lights[s];
 		ts.active = true;
 	}
 
@@ -1719,7 +1723,10 @@ void RenderForwardClustered::_process_temporal_shadows(RenderDataRD *p_render_da
 	for (uint32_t s = 0; s < RenderDataRD::MAX_TEMPORAL_SHADOW_SLOTS; s++) {
 		const uint32_t light_index = p_render_data->temporal_shadow_light_indices[s];
 		// update_light_buffers() skips lights beyond the light limits.
-		if (ts.slot_lights[s].is_null() || light_index == 0xFFFFFFFF) {
+		const bool directional = ts.slot_lights[s].is_valid() && light_storage->light_get_type(light_storage->light_instance_get_base_light(ts.slot_lights[s])) == RSE::LIGHT_DIRECTIONAL;
+		// The scene shaders only shade the first MAX_DIRECTIONAL_LIGHTS directional lights, and the
+		// temporal shadows shader declares no more.
+		if (ts.slot_lights[s].is_null() || light_index == 0xFFFFFFFF || (directional && light_index >= MAX_DIRECTIONAL_LIGHTS)) {
 			ts.slot_prev_rects[s] = Rect2i();
 			continue;
 		}
@@ -1814,7 +1821,7 @@ void RenderForwardClustered::_process_temporal_shadows(RenderDataRD *p_render_da
 	params.slots = slots;
 	params.slot_count = slot_count;
 	params.history_index = ts.history_index;
-	// IGN noise follows a 64 frame sequence, see quick_hash() in scene_forward_shadows_inc.glsl.
+	// Wrapped to keep the per-frame noise offset in quick_hash() small, where floats are precise.
 	params.frame = ts.frame % 64;
 	params.use_directional_soft_shadows = p_render_data->directional_light_soft_shadows;
 	params.soft_shadow_samples = soft_shadow_samples_get();

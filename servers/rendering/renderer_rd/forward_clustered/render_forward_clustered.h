@@ -119,7 +119,6 @@ public:
 
 		struct TemporalShadowsData {
 			RID slot_lights[RenderDataRD::MAX_TEMPORAL_SHADOW_SLOTS];
-			uint64_t slot_light_versions[RenderDataRD::MAX_TEMPORAL_SHADOW_SLOTS] = {};
 			Rect2i slot_rects[RenderDataRD::MAX_TEMPORAL_SHADOW_SLOTS]; // Screen area covered by the light this frame.
 			Rect2i slot_prev_rects[RenderDataRD::MAX_TEMPORAL_SHADOW_SLOTS]; // Where the history was written last frame.
 			bool slot_reset[RenderDataRD::MAX_TEMPORAL_SHADOW_SLOTS] = {};

@@ -227,8 +227,10 @@ void main() {
 		} else if (params.light_type == LIGHT_TYPE_SPOT) {
 			vec3 light_rel_vec = spot_lights.data[idx].position - vertex;
 			float light_length = length(light_rel_vec);
-			if (light_length * spot_lights.data[idx].inv_radius < 1.0) {
-				hvec3 light_rel_vec_norm = hvec3(light_rel_vec / light_length);
+			hvec3 light_rel_vec_norm = hvec3(light_rel_vec / light_length);
+			// Outside the cone, the shadow projection is meaningless and would pollute the resolve's neighborhood.
+			bool in_cone = dot(-vec3(light_rel_vec_norm), spot_lights.data[idx].direction) > spot_lights.data[idx].cone_angle;
+			if (light_length * spot_lights.data[idx].inv_radius < 1.0 && in_cone) {
 				shadow = float(light_process_spot_shadow(idx, vertex, normal, light_rel_vec, light_length, light_rel_vec_norm, frame, blocker_distance));
 			}
 		} else {
