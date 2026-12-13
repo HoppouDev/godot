@@ -1,0 +1,114 @@
+/**************************************************************************/
+/*  test_temporal_shadows.cpp                                             */
+/**************************************************************************/
+/*                         This file is part of:                          */
+/*                             GODOT ENGINE                               */
+/*                        https://godotengine.org                         */
+/**************************************************************************/
+/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
+/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
+/*                                                                        */
+/* Permission is hereby granted, free of charge, to any person obtaining  */
+/* a copy of this software and associated documentation files (the        */
+/* "Software"), to deal in the Software without restriction, including    */
+/* without limitation the rights to use, copy, modify, merge, publish,    */
+/* distribute, sublicense, and/or sell copies of the Software, and to     */
+/* permit persons to whom the Software is furnished to do so, subject to  */
+/* the following conditions:                                              */
+/*                                                                        */
+/* The above copyright notice and this permission notice shall be         */
+/* included in all copies or substantial portions of the Software.        */
+/*                                                                        */
+/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
+/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
+/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
+/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
+/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
+/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
+/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
+/**************************************************************************/
+
+#include "tests/test_macros.h"
+
+TEST_FORCE_LINK(test_temporal_shadows)
+
+#ifdef RD_ENABLED
+
+#include "servers/rendering/renderer_rd/effects/temporal_shadows.h"
+
+namespace TestTemporalShadows {
+
+using RendererRD::TemporalShadows;
+
+static RID light(uint64_t p_id) {
+	return RID::from_uint64(p_id);
+}
+
+TEST_CASE("[TemporalShadows] Highest scores get slots") {
+	TemporalShadows::SlotCandidate candidates[] = { { light(1), 0.1 }, { light(2), 0.9 }, { light(3), 0.5 } };
+	RID slots[2];
+	TemporalShadows::assign_slots(candidates, 3, slots, 2);
+
+	CHECK(slots[0] == light(2));
+	CHECK(slots[1] == light(3));
+}
+
+TEST_CASE("[TemporalShadows] Lights keep their slots") {
+	RID slots[2] = { light(3), light(2) };
+	TemporalShadows::SlotCandidate candidates[] = { { light(2), 0.9 }, { light(3), 0.5 } };
+	TemporalShadows::assign_slots(candidates, 2, slots, 2);
+
+	CHECK_MESSAGE(slots[0] == light(3), "Selected lights shouldn't move to another slot, which would reset their history.");
+	CHECK(slots[1] == light(2));
+}
+
+TEST_CASE("[TemporalShadows] Hysteresis") {
+	RID slots[1] = { light(1) };
+
+	TemporalShadows::SlotCandidate slightly_better[] = { { light(1), 0.5 }, { light(2), 0.7 } };
+	TemporalShadows::assign_slots(slightly_better, 2, slots, 1);
+	CHECK_MESSAGE(slots[0] == light(1), "A light within the hysteresis shouldn't take the slot.");
+
+	TemporalShadows::SlotCandidate much_better[] = { { light(1), 0.5 }, { light(2), 0.8 } };
+	TemporalShadows::assign_slots(much_better, 2, slots, 1);
+	CHECK_MESSAGE(slots[0] == light(2), "A light beyond the hysteresis should take the slot.");
+}
+
+TEST_CASE("[TemporalShadows] Freed slots are reused") {
+	RID slots[3] = { light(1), light(2), light(3) };
+	TemporalShadows::SlotCandidate candidates[] = { { light(1), 0.5 }, { light(3), 0.5 }, { light(4), 0.4 } };
+	TemporalShadows::assign_slots(candidates, 3, slots, 3);
+
+	CHECK(slots[0] == light(1));
+	CHECK_MESSAGE(slots[1] == light(4), "The new light should take the slot of the light that is gone.");
+	CHECK(slots[2] == light(3));
+}
+
+TEST_CASE("[TemporalShadows] Fewer candidates than slots") {
+	RID slots[4] = { light(1), light(2), RID(), RID() };
+	TemporalShadows::SlotCandidate candidates[] = { { light(2), 0.5 } };
+	TemporalShadows::assign_slots(candidates, 1, slots, 4);
+
+	CHECK(slots[0].is_null());
+	CHECK(slots[1] == light(2));
+	CHECK(slots[2].is_null());
+	CHECK(slots[3].is_null());
+
+	TemporalShadows::assign_slots(nullptr, 0, slots, 4);
+	for (int i = 0; i < 4; i++) {
+		CHECK(slots[i].is_null());
+	}
+}
+
+TEST_CASE("[TemporalShadows] Ties are deterministic") {
+	TemporalShadows::SlotCandidate candidates[] = { { light(1), 0.5 }, { light(2), 0.5 }, { light(3), 0.5 } };
+	RID slots[2];
+	TemporalShadows::assign_slots(candidates, 3, slots, 2);
+
+	CHECK_MESSAGE(slots[0] == light(1), "Ties should keep the candidate order.");
+	CHECK(slots[1] == light(2));
+}
+
+} // namespace TestTemporalShadows
+
+#endif // RD_ENABLED

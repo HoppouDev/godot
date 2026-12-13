@@ -348,7 +348,15 @@ void light_process_omni(uint idx, vec3 vertex, hvec3 eye_vec, hvec3 normal, vec3
 #ifndef SHADOWS_DISABLED
 	// Omni light shadow.
 	if (omni_attenuation > HALF_FLT_MIN && omni_lights.data[idx].shadow_opacity > 0.001) {
-		shadow = light_process_omni_shadow(idx, vertex, normal, taa_frame_count);
+#ifdef TEMPORAL_SHADOWS_USED
+		float temporal_shadow;
+		if (temporal_shadow_fetch(omni_lights.data[idx].temporal_shadow_slot, temporal_shadow)) {
+			shadow = half(temporal_shadow);
+		} else
+#endif
+		{
+			shadow = light_process_omni_shadow(idx, vertex, normal, taa_frame_count);
+		}
 	}
 #endif
 
@@ -534,7 +542,15 @@ void light_process_spot(uint idx, vec3 vertex, hvec3 eye_vec, hvec3 normal, vec3
 #ifndef SHADOWS_DISABLED
 	// Spot light shadow.
 	if (spot_attenuation > HALF_FLT_MIN && spot_lights.data[idx].shadow_opacity > 0.001) {
-		shadow = light_process_spot_shadow(idx, vertex, normal, light_rel_vec, light_length, light_rel_vec_norm, taa_frame_count);
+#ifdef TEMPORAL_SHADOWS_USED
+		float temporal_shadow;
+		if (temporal_shadow_fetch(spot_lights.data[idx].temporal_shadow_slot, temporal_shadow)) {
+			shadow = half(temporal_shadow);
+		} else
+#endif
+		{
+			shadow = light_process_spot_shadow(idx, vertex, normal, light_rel_vec, light_length, light_rel_vec_norm, taa_frame_count);
+		}
 	}
 #endif // SHADOWS_DISABLED
 
@@ -664,7 +680,15 @@ void light_process_area(uint idx, vec3 vertex, hvec3 eye_vec, hvec3 normal, vec3
 #ifndef SHADOWS_DISABLED
 	// Area light shadow.
 	if (light_attenuation_raw > HALF_FLT_MIN && area_lights.data[idx].shadow_opacity > 0.001) {
-		shadow = light_process_area_shadow(idx, vertex, normal, taa_frame_count);
+#ifdef TEMPORAL_SHADOWS_USED
+		float temporal_shadow;
+		if (temporal_shadow_fetch(area_lights.data[idx].temporal_shadow_slot, temporal_shadow)) {
+			shadow = half(temporal_shadow);
+		} else
+#endif
+		{
+			shadow = light_process_area_shadow(idx, vertex, normal, taa_frame_count);
+		}
 	}
 #endif
 	light_attenuation_ltc = light_attenuation_ltc * shadow;

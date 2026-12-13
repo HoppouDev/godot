@@ -190,7 +190,7 @@ half light_process_omni_shadow(uint idx, vec3 vertex, hvec3 normal, float taa_fr
 
 		mat2 disk_rotation;
 		{
-			float r = quick_hash(gl_FragCoord.xy + vec2(taa_frame_count * 5.588238)) * 2.0 * M_PI;
+			float r = quick_hash(SHADOW_NOISE_POS + vec2(taa_frame_count * 5.588238)) * 2.0 * M_PI;
 			float sr = sin(r);
 			float cr = cos(r);
 			disk_rotation = mat2(vec2(cr, -sr), vec2(sr, cr));
@@ -317,7 +317,7 @@ half light_process_spot_shadow(uint idx, vec3 vertex, hvec3 normal, vec3 light_r
 
 		mat2 disk_rotation;
 		{
-			float r = quick_hash(gl_FragCoord.xy + vec2(taa_frame_count * 5.588238)) * 2.0 * M_PI;
+			float r = quick_hash(SHADOW_NOISE_POS + vec2(taa_frame_count * 5.588238)) * 2.0 * M_PI;
 			float sr = sin(r);
 			float cr = cos(r);
 			disk_rotation = mat2(vec2(cr, -sr), vec2(sr, cr));
@@ -396,7 +396,7 @@ half light_process_area_shadow(uint idx, vec3 vertex, hvec3 normal, float taa_fr
 
 		mat2 disk_rotation;
 		{
-			float r = quick_hash(gl_FragCoord.xy + vec2(taa_frame_count * 5.588238)) * 2.0 * M_PI;
+			float r = quick_hash(SHADOW_NOISE_POS + vec2(taa_frame_count * 5.588238)) * 2.0 * M_PI;
 			float sr = sin(r);
 			float cr = cos(r);
 			disk_rotation = mat2(vec2(cr, -sr), vec2(sr, cr));

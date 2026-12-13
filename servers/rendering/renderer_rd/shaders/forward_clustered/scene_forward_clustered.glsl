@@ -1050,6 +1050,26 @@ layout(location = 2) out vec2 motion_vector;
 
 // Mobile doesn't use soft directional shadows, so only Forward+ compiles the directional shadow function.
 #define DIRECTIONAL_SHADOW_PROCESS_USED
+
+#ifndef SHADOWS_DISABLED
+#define TEMPORAL_SHADOWS_USED
+
+// Reads the accumulated shadow of a light that has a temporal shadows slot, instead of evaluating
+// its noisy shadow. Returns false if the light has no slot, or temporal shadows are off for this pass.
+bool temporal_shadow_fetch(uint p_slot, out float r_shadow) {
+	if (p_slot == 0xFFFFFFFF || !bool(implementation_data.ss_effects_flags & SCREEN_SPACE_EFFECTS_FLAGS_USE_TEMPORAL_SHADOWS)) {
+		return false;
+	}
+#ifdef USE_MULTIVIEW
+	int layer = int(p_slot * 2u + uint(ViewIndex));
+#else
+	int layer = int(p_slot);
+#endif
+	r_shadow = texelFetch(sampler2DArray(temporal_shadow_buffer, SAMPLER_NEAREST_CLAMP), ivec3(gl_FragCoord.xy, layer), 0).r;
+	return true;
+}
+#endif // !SHADOWS_DISABLED
+
 #include "../scene_forward_lights_inc.glsl"
 
 #endif //!defined(MODE_RENDER_DEPTH) && !defined(MODE_UNSHADED)
@@ -2426,7 +2446,9 @@ void fragment_shader(in SceneData scene_data) {
 				float shadow = 1.0;
 
 				if (directional_lights.data[i].shadow_opacity > 0.001) {
-					shadow = light_process_directional_shadow(i, vertex, geo_normal, scene_data.taa_frame_count);
+					if (!temporal_shadow_fetch(directional_lights.data[i].temporal_shadow_slot, shadow)) {
+						shadow = light_process_directional_shadow(i, vertex, geo_normal, scene_data.taa_frame_count);
+					}
 
 #ifdef USE_LIGHTMAP
 					if (shadowmask_mode == LIGHTMAP_SHADOWMASK_MODE_REPLACE) {

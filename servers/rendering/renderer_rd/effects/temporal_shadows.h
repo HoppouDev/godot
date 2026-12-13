@@ -1,0 +1,156 @@
+/**************************************************************************/
+/*  temporal_shadows.h                                                    */
+/**************************************************************************/
+/*                         This file is part of:                          */
+/*                             GODOT ENGINE                               */
+/*                        https://godotengine.org                         */
+/**************************************************************************/
+/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
+/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
+/*                                                                        */
+/* Permission is hereby granted, free of charge, to any person obtaining  */
+/* a copy of this software and associated documentation files (the        */
+/* "Software"), to deal in the Software without restriction, including    */
+/* without limitation the rights to use, copy, modify, merge, publish,    */
+/* distribute, sublicense, and/or sell copies of the Software, and to     */
+/* permit persons to whom the Software is furnished to do so, subject to  */
+/* the following conditions:                                              */
+/*                                                                        */
+/* The above copyright notice and this permission notice shall be         */
+/* included in all copies or substantial portions of the Software.        */
+/*                                                                        */
+/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
+/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
+/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
+/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
+/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
+/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
+/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
+/**************************************************************************/
+
+#pragma once
+
+#include "servers/rendering/renderer_rd/shaders/effects/temporal_shadows.glsl.gen.h"
+#include "servers/rendering/renderer_rd/storage_rd/render_data_rd.h"
+#include "servers/rendering/renderer_rd/storage_rd/render_scene_buffers_rd.h"
+
+#define RB_SCOPE_TEMPORAL_SHADOWS SNAME("rb_temporal_shadows")
+
+namespace RendererRD {
+
+// Accumulates the soft shadows of up to MAX_SLOTS lights over frames to hide the noise of their filtering.
+// Each frame, the shadow of every slotted light is evaluated into a mask from the depth pre-pass, then
+// blended into that light's history, reprojected with the motion vectors.
+class TemporalShadows {
+public:
+	static constexpr uint32_t MAX_SLOTS = RenderDataRD::MAX_TEMPORAL_SHADOW_SLOTS;
+
+	enum LightType {
+		LIGHT_TYPE_DIRECTIONAL,
+		LIGHT_TYPE_OMNI,
+		LIGHT_TYPE_SPOT,
+		LIGHT_TYPE_AREA,
+	};
+
+	struct SlotCandidate {
+		RID light_instance;
+		float score = 0.0;
+	};
+
+	// Assigns the candidates with the highest scores to slots, keeping lights in the slots they already have.
+	// The score of a light that already has a slot is multiplied by p_hysteresis, so slots don't flicker
+	// between lights with similar scores.
+	static void assign_slots(const SlotCandidate *p_candidates, uint32_t p_candidate_count, RID *r_slots, uint32_t p_slot_count, float p_hysteresis = 1.5f);
+
+	struct Slot {
+		uint32_t index = 0; // Slot index, which selects the history layer.
+		LightType light_type = LIGHT_TYPE_DIRECTIONAL;
+		uint32_t light_index = 0; // Index in the light buffer of this type.
+		Rect2i rect;
+		Rect2i prev_rect;
+		bool reset = false;
+	};
+
+	struct ProcessParams {
+		RID scene_uniform_buffer;
+		RID shadow_sampler;
+		RID shadow_atlas;
+		RID directional_shadow_atlas;
+		RID omni_light_buffer;
+		RID spot_light_buffer;
+		RID area_light_buffer;
+		RID directional_light_buffer;
+
+		RID normal_roughness[RendererSceneRender::MAX_RENDER_VIEWS]; // One per view.
+		Transform3D view_to_prev_view; // From the current to the previous camera space.
+
+		const Slot *slots = nullptr;
+		uint32_t slot_count = 0;
+		uint32_t history_index = 0; // History written this frame, the other one is last frame's.
+		uint32_t frame = 0;
+
+		bool use_directional_soft_shadows = false;
+		uint32_t soft_shadow_samples = 0;
+		uint32_t penumbra_shadow_samples = 0;
+		uint32_t directional_soft_shadow_samples = 0;
+		uint32_t directional_penumbra_shadow_samples = 0;
+	};
+
+	TemporalShadows(uint32_t p_max_directional_lights);
+	~TemporalShadows();
+
+	// Allocates the buffers for p_slot_capacity slots. Returns true if they were (re)allocated, which
+	// leaves the history undefined.
+	bool ensure_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, uint32_t p_slot_capacity);
+	void process(Ref<RenderSceneBuffersRD> p_render_buffers, const ProcessParams &p_params);
+
+	// The accumulated shadows written in the history with p_history_index, one layer per slot and view.
+	// Returns an invalid RID if the buffers aren't allocated.
+	RID get_history_texture(Ref<RenderSceneBuffersRD> p_render_buffers, uint32_t p_history_index) const;
+
+private:
+	enum Mode {
+		MODE_DEPTH,
+		MODE_MASK,
+		MODE_RESOLVE,
+		MODE_MAX,
+	};
+
+	struct PushConstant {
+		int32_t rect_offset[2];
+		int32_t rect_size[2];
+		int32_t screen_size[2];
+		uint32_t view;
+		uint32_t layer;
+	};
+
+	struct MaskPushConstant {
+		PushConstant base;
+		uint32_t light_type;
+		uint32_t light_index;
+		uint32_t frame;
+		uint32_t use_directional_soft_shadows;
+		uint32_t soft_shadow_samples;
+		uint32_t penumbra_shadow_samples;
+		uint32_t directional_soft_shadow_samples;
+		uint32_t directional_penumbra_shadow_samples;
+	};
+
+	struct ResolvePushConstant {
+		PushConstant base;
+		int32_t prev_rect[4];
+		float prev_view_z[4];
+		uint32_t flags;
+		uint32_t pad[3];
+	};
+
+	enum ResolveFlags {
+		RESOLVE_FLAG_RESET = 1 << 0,
+	};
+
+	TemporalShadowsShaderRD shader;
+	RID shader_version;
+	RID pipelines[MODE_MAX];
+};
+
+} // namespace RendererRD

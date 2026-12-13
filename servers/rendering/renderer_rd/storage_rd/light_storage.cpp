@@ -768,6 +768,19 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 
 	r_directional_light_soft_shadows = false;
 
+	// Returns the temporal shadows slot of a light instance, or 0xFFFFFFFF if it has none.
+	auto find_temporal_shadow_slot = [p_render_data](RID p_light_instance) -> uint32_t {
+		for (uint32_t s = 0; s < RenderDataRD::MAX_TEMPORAL_SHADOW_SLOTS; s++) {
+			if (p_render_data->temporal_shadow_lights[s] == p_light_instance) {
+				return s;
+			}
+		}
+		return 0xFFFFFFFF;
+	};
+	for (uint32_t s = 0; s < RenderDataRD::MAX_TEMPORAL_SHADOW_SLOTS; s++) {
+		p_render_data->temporal_shadow_light_indices[s] = 0xFFFFFFFF;
+	}
+
 	for (int i = 0; i < (int)p_lights.size(); i++) {
 		LightInstance *light_instance = light_instance_owner.get_or_null(p_lights[i]);
 		if (!light_instance) {
@@ -826,6 +839,10 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 				light_data.sscs_index = (light->shadow && light->allow_contact_shadows)
 						? directional_contact_shadows_count++
 						: 0xffffffff;
+				light_data.temporal_shadow_slot = light_data.shadow_opacity > 0.001 ? find_temporal_shadow_slot(light_instance->self) : 0xFFFFFFFF;
+				if (light_data.temporal_shadow_slot != 0xFFFFFFFF) {
+					p_render_data->temporal_shadow_light_indices[light_data.temporal_shadow_slot] = r_directional_light_count;
+				}
 
 				float angular_diameter = light->param[RSE::LIGHT_PARAM_SIZE];
 				if (angular_diameter > 0.0) {
@@ -1044,6 +1061,7 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 
 		LightData &light_data = *light_data_ptr;
 		Transform3D light_transform = light_instance->transform;
+		light_data.temporal_shadow_slot = 0xFFFFFFFF;
 
 		float sign = light->negative ? -1 : 1;
 		Color linear_col = light->color.srgb_to_linear();
@@ -1215,6 +1233,11 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 			}
 
 			light_data.transmittance_bias = light->param[RSE::LIGHT_PARAM_TRANSMITTANCE_BIAS];
+
+			light_data.temporal_shadow_slot = find_temporal_shadow_slot(light_instance->self);
+			if (light_data.temporal_shadow_slot != 0xFFFFFFFF) {
+				p_render_data->temporal_shadow_light_indices[light_data.temporal_shadow_slot] = index;
+			}
 
 			Vector2i omni_offset;
 			Rect2 rect = light_instance_get_shadow_atlas_rect(light_instance->self, p_shadow_atlas, omni_offset);

@@ -124,7 +124,9 @@ void RenderForwardClustered::RenderBufferDataForwardClustered::free_data() {
 		render_buffers->clear_context(RB_SCOPE_SSAO);
 		render_buffers->clear_context(RB_SCOPE_SSR);
 		render_buffers->clear_context(RB_SCOPE_SSCS);
+		render_buffers->clear_context(RB_SCOPE_TEMPORAL_SHADOWS);
 	}
+	temporal_shadows = TemporalShadowsData();
 
 	if (cluster_builder) {
 		memdelete(cluster_builder);
@@ -806,6 +808,14 @@ uint32_t RenderForwardClustered::_setup_environment(const RenderDataRD *p_render
 		scene_state.ubo.ss_effects_flags = ss_flags;
 	} else {
 		scene_state.ubo.ss_effects_flags = 0;
+	}
+
+	// Unlike the other screen-space effects, temporal shadows don't need an environment.
+	if (p_opaque_render_buffers && get_debug_draw_mode() != RSE::VIEWPORT_DEBUG_DRAW_UNSHADED && rd.is_valid() && rd->has_custom_data(RB_SCOPE_FORWARD_CLUSTERED)) {
+		Ref<RenderBufferDataForwardClustered> rb_data = rd->get_custom_data(RB_SCOPE_FORWARD_CLUSTERED);
+		if (rb_data.is_valid() && rb_data->temporal_shadows.active) {
+			scene_state.ubo.ss_effects_flags |= SCREEN_SPACE_EFFECTS_FLAGS_USE_TEMPORAL_SHADOWS;
+		}
 	}
 
 	if (uniform_buffer_index >= scene_state.implementation_uniform_buffers.size()) {
@@ -1559,6 +1569,236 @@ void RenderForwardClustered::_process_ssr(Ref<RenderSceneBuffersRD> p_render_buf
 	ss_effects->screen_space_reflection(p_render_buffers, rb_data->ss_effects_data.ssr, p_normal_slices, environment_get_ssr_max_steps(p_environment), environment_get_ssr_fade_in(p_environment), environment_get_ssr_fade_out(p_environment), environment_get_ssr_depth_tolerance(p_environment), p_projections, reprojections, p_eye_offsets, *copy_effects);
 }
 
+// Returns the pixels that a view-space sphere may cover, over all views.
+static Rect2i _get_sphere_screen_rect(const Vector3 &p_center, float p_radius, const Projection *p_projections, uint32_t p_view_count, const Size2i &p_screen_size) {
+	const Rect2i screen_rect(Point2i(), p_screen_size);
+	Rect2 bounds;
+	bool has_bounds = false;
+
+	for (uint32_t v = 0; v < p_view_count; v++) {
+		const real_t z_near = p_projections[v].get_z_near();
+		for (int i = 0; i < 8; i++) {
+			const Vector3 corner = p_center + Vector3(i & 1 ? p_radius : -p_radius, i & 2 ? p_radius : -p_radius, i & 4 ? p_radius : -p_radius);
+			if (!p_projections[v].is_orthogonal() && corner.z > -z_near) {
+				// The sphere crosses the near plane, so it can cover any part of the screen.
+				return screen_rect;
+			}
+			const Vector3 ndc = p_projections[v].xform(corner);
+			const Vector2 pixel = (Vector2(ndc.x, ndc.y) * 0.5 + Vector2(0.5, 0.5)) * Vector2(p_screen_size);
+			if (has_bounds) {
+				bounds.expand_to(pixel);
+			} else {
+				bounds = Rect2(pixel, Vector2());
+				has_bounds = true;
+			}
+		}
+	}
+
+	const Point2i begin = bounds.position.floor();
+	const Point2i end = (bounds.position + bounds.size).ceil();
+	return Rect2i(begin, end - begin).intersection(screen_rect);
+}
+
+bool RenderForwardClustered::_update_temporal_shadow_slots(RenderDataRD *p_render_data, Ref<RenderBufferDataForwardClustered> &p_rb_data) {
+	RendererRD::LightStorage *light_storage = RendererRD::LightStorage::get_singleton();
+	RenderBufferDataForwardClustered::TemporalShadowsData &ts = p_rb_data->temporal_shadows;
+	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
+	const RenderSceneDataRD *scene_data = p_render_data->scene_data;
+	const Size2i screen_size = rb->get_internal_size();
+
+	// The history is only valid if the previous frame was rendered with temporal shadows too.
+	const uint64_t frame = RSG::rasterizer->get_frame_number();
+	const bool reset_all = ts.last_frame + 1 != frame;
+	ts.last_frame = frame;
+
+	Projection projections[RendererSceneRender::MAX_RENDER_VIEWS];
+	Projection correction;
+	correction.set_depth_correction(scene_data->flip_y);
+	for (uint32_t v = 0; v < scene_data->view_count; v++) {
+		projections[v] = correction * scene_data->view_projection[v];
+	}
+	const Transform3D world_to_view = scene_data->cam_transform.affine_inverse();
+
+	LocalVector<RendererRD::TemporalShadows::SlotCandidate> candidates;
+	LocalVector<Rect2i> candidate_rects;
+	for (uint32_t i = 0; i < p_render_data->lights->size(); i++) {
+		const RID light_instance = (*p_render_data->lights)[i];
+		const RID light = light_storage->light_instance_get_base_light(light_instance);
+		const RSE::LightType type = light_storage->light_get_type(light);
+		if (!light_storage->light_has_shadow(light) || light_storage->light_get_param(light, RSE::LIGHT_PARAM_SHADOW_OPACITY) <= 0.001) {
+			continue;
+		}
+
+		// Shadows without filtering noise gain nothing from accumulation: PCSS needs a size,
+		// and PCF needs more than one sample. Both need blur to spread their samples.
+		const bool directional = type == RSE::LIGHT_DIRECTIONAL;
+		const int pcf_samples = directional ? directional_soft_shadow_samples_get() : soft_shadow_samples_get();
+		if (light_storage->light_get_param(light, RSE::LIGHT_PARAM_SHADOW_BLUR) <= 0.0 || (light_storage->light_get_param(light, RSE::LIGHT_PARAM_SIZE) <= 0.0 && pcf_samples == 0)) {
+			continue;
+		}
+
+		Rect2i rect = Rect2i(Point2i(), screen_size);
+		float score;
+		if (directional) {
+			if (light_storage->light_directional_get_sky_mode(light) == RSE::LIGHT_DIRECTIONAL_SKY_MODE_SKY_ONLY) {
+				continue;
+			}
+			// Positional lights are preferred, so a directional light ranks like a positional light covering half the screen.
+			score = 0.5;
+		} else {
+			if (!light_storage->shadow_atlas_owns_light_instance(p_render_data->shadow_atlas, light_instance)) {
+				continue;
+			}
+			float radius = light_storage->light_get_param(light, RSE::LIGHT_PARAM_RANGE);
+			if (type == RSE::LIGHT_AREA) {
+				radius += light_storage->light_area_get_size(light).length() * 0.5;
+			}
+			const Vector3 center = world_to_view.xform(light_storage->light_instance_get_base_transform(light_instance).origin);
+			rect = _get_sphere_screen_rect(center, radius, projections, scene_data->view_count, screen_size);
+			if (!rect.has_area()) {
+				continue;
+			}
+			score = float(rect.get_area()) / float(screen_size.width * screen_size.height);
+		}
+
+		candidates.push_back({ light_instance, score });
+		candidate_rects.push_back(rect);
+	}
+
+	RID prev_slot_lights[RenderDataRD::MAX_TEMPORAL_SHADOW_SLOTS];
+	for (uint32_t s = 0; s < RenderDataRD::MAX_TEMPORAL_SHADOW_SLOTS; s++) {
+		prev_slot_lights[s] = ts.slot_lights[s];
+	}
+	RendererRD::TemporalShadows::assign_slots(candidates.ptr(), candidates.size(), ts.slot_lights, RenderDataRD::MAX_TEMPORAL_SHADOW_SLOTS);
+
+	ts.active = false;
+	for (uint32_t s = 0; s < RenderDataRD::MAX_TEMPORAL_SHADOW_SLOTS; s++) {
+		p_render_data->temporal_shadow_lights[s] = ts.slot_lights[s];
+		ts.slot_rects[s] = Rect2i();
+		if (ts.slot_lights[s].is_null()) {
+			continue;
+		}
+
+		for (uint32_t i = 0; i < candidates.size(); i++) {
+			if (candidates[i].light_instance == ts.slot_lights[s]) {
+				ts.slot_rects[s] = candidate_rects[i];
+				break;
+			}
+		}
+
+		// Shadow parameter changes invalidate the history.
+		const uint64_t version = light_storage->light_get_version(light_storage->light_instance_get_base_light(ts.slot_lights[s]));
+		ts.slot_reset[s] = reset_all || prev_slot_lights[s] != ts.slot_lights[s] || ts.slot_light_versions[s] != version;
+		ts.slot_light_versions[s] = version;
+		ts.active = true;
+	}
+
+	return ts.active;
+}
+
+void RenderForwardClustered::_process_temporal_shadows(RenderDataRD *p_render_data, const RID *p_normal_roughness_slices) {
+	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
+	if (rb.is_null() || !rb->has_custom_data(RB_SCOPE_FORWARD_CLUSTERED)) {
+		return;
+	}
+	Ref<RenderBufferDataForwardClustered> rb_data = rb->get_custom_data(RB_SCOPE_FORWARD_CLUSTERED);
+	RenderBufferDataForwardClustered::TemporalShadowsData &ts = rb_data->temporal_shadows;
+	if (!ts.active) {
+		return;
+	}
+
+	RendererRD::LightStorage *light_storage = RendererRD::LightStorage::get_singleton();
+	RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
+
+	RendererRD::TemporalShadows::Slot slots[RenderDataRD::MAX_TEMPORAL_SHADOW_SLOTS];
+	uint32_t slot_count = 0;
+	uint32_t used_capacity = 0;
+	for (uint32_t s = 0; s < RenderDataRD::MAX_TEMPORAL_SHADOW_SLOTS; s++) {
+		const uint32_t light_index = p_render_data->temporal_shadow_light_indices[s];
+		// update_light_buffers() skips lights beyond the light limits.
+		if (ts.slot_lights[s].is_null() || light_index == 0xFFFFFFFF) {
+			ts.slot_prev_rects[s] = Rect2i();
+			continue;
+		}
+
+		RendererRD::TemporalShadows::Slot &slot = slots[slot_count++];
+		slot.index = s;
+		slot.light_index = light_index;
+		slot.rect = ts.slot_rects[s];
+		slot.prev_rect = ts.slot_prev_rects[s];
+		slot.reset = ts.slot_reset[s];
+		switch (light_storage->light_get_type(light_storage->light_instance_get_base_light(ts.slot_lights[s]))) {
+			case RSE::LIGHT_DIRECTIONAL:
+				slot.light_type = RendererRD::TemporalShadows::LIGHT_TYPE_DIRECTIONAL;
+				break;
+			case RSE::LIGHT_OMNI:
+				slot.light_type = RendererRD::TemporalShadows::LIGHT_TYPE_OMNI;
+				break;
+			case RSE::LIGHT_SPOT:
+				slot.light_type = RendererRD::TemporalShadows::LIGHT_TYPE_SPOT;
+				break;
+			case RSE::LIGHT_AREA:
+				slot.light_type = RendererRD::TemporalShadows::LIGHT_TYPE_AREA;
+				break;
+		}
+		used_capacity = s + 1;
+		ts.slot_prev_rects[s] = slot.rect;
+	}
+
+	if (slot_count == 0) {
+		return;
+	}
+
+	RENDER_TIMESTAMP("Temporal Shadows");
+	RD::get_singleton()->draw_command_begin_label("Temporal Shadows");
+
+	// Grow in steps, so a light appearing in another slot doesn't reallocate every time. Never shrink,
+	// as reallocating loses the history of every light.
+	ts.slot_capacity = MAX(ts.slot_capacity, used_capacity <= 1 ? 1u : (used_capacity <= 2 ? 2u : RenderDataRD::MAX_TEMPORAL_SHADOW_SLOTS));
+	if (temporal_shadows->ensure_buffers(rb, ts.slot_capacity)) {
+		for (uint32_t i = 0; i < slot_count; i++) {
+			slots[i].reset = true;
+		}
+	}
+
+	ts.history_index = 1 - ts.history_index;
+	ts.frame++;
+
+	RendererRD::TemporalShadows::ProcessParams params;
+	params.scene_uniform_buffer = p_render_data->scene_data->get_uniform_buffer();
+	params.shadow_sampler = shadow_sampler;
+	params.shadow_atlas = light_storage->owns_shadow_atlas(p_render_data->shadow_atlas) ? light_storage->shadow_atlas_get_texture(p_render_data->shadow_atlas) : RID();
+	if (params.shadow_atlas.is_null()) {
+		params.shadow_atlas = texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_DEPTH);
+	}
+	params.directional_shadow_atlas = light_storage->directional_shadow_get_texture();
+	if (params.directional_shadow_atlas.is_null()) {
+		params.directional_shadow_atlas = texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_DEPTH);
+	}
+	params.omni_light_buffer = light_storage->get_omni_light_buffer();
+	params.spot_light_buffer = light_storage->get_spot_light_buffer();
+	params.area_light_buffer = light_storage->get_area_light_buffer();
+	params.directional_light_buffer = light_storage->get_directional_light_buffer();
+	for (uint32_t v = 0; v < rb->get_view_count(); v++) {
+		params.normal_roughness[v] = p_normal_roughness_slices[v];
+	}
+	params.view_to_prev_view = p_render_data->scene_data->prev_cam_transform.affine_inverse() * p_render_data->scene_data->cam_transform;
+	params.slots = slots;
+	params.slot_count = slot_count;
+	params.history_index = ts.history_index;
+	// IGN noise follows a 64 frame sequence, see quick_hash() in scene_forward_shadows_inc.glsl.
+	params.frame = ts.frame % 64;
+	params.use_directional_soft_shadows = p_render_data->directional_light_soft_shadows;
+	params.soft_shadow_samples = soft_shadow_samples_get();
+	params.penumbra_shadow_samples = penumbra_shadow_samples_get();
+	params.directional_soft_shadow_samples = directional_soft_shadow_samples_get();
+	params.directional_penumbra_shadow_samples = directional_penumbra_shadow_samples_get();
+
+	temporal_shadows->process(rb, params);
+
+	RD::get_singleton()->draw_command_end_label();
+}
+
 void RenderForwardClustered::_process_sscs(Ref<RenderSceneBuffersRD> p_render_buffers, const Projection *p_projections, const Transform3D &p_transform, const LocalVector<int> &p_contact_shadows, const RenderShadowData *p_render_shadows, const float p_taa_frame_count) {
 	ERR_FAIL_NULL(ss_effects);
 	ERR_FAIL_COND(p_render_buffers.is_null());
@@ -1780,6 +2020,9 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 		bool directional_shadows = RendererRD::LightStorage::get_singleton()->has_directional_shadows(directional_light_count);
 		_update_volumetric_fog(rb, p_render_data->environment, p_render_data->scene_data->cam_projection, p_render_data->scene_data->cam_transform, p_render_data->scene_data->prev_cam_transform.affine_inverse(), p_render_data->shadow_atlas, directional_light_count, directional_shadows, positional_light_count, p_render_data->voxel_gi_count, *p_render_data->fog_volumes);
 	}
+
+	// Needs the shadow maps and the light buffers, so it runs last.
+	_process_temporal_shadows(p_render_data, p_normal_roughness_slices);
 }
 
 void RenderForwardClustered::_process_sss(Ref<RenderSceneBuffersRD> p_render_buffers, const Projection &p_camera) {
@@ -1908,6 +2151,12 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	// Temporal shadows reproject their history with motion vectors before the opaque pass,
 	// so the depth pre-pass writes the motion vectors instead of the opaque pass.
 	bool using_temporal_shadows = !is_reflection_probe && rb_data.is_valid() && rb->get_use_temporal_shadows() && !using_taa && !using_upscaling && get_debug_draw_mode() != RSE::VIEWPORT_DEBUG_DRAW_UNSHADED;
+	if (using_temporal_shadows) {
+		// Without a light to accumulate, skip the motion vectors and passes entirely.
+		using_temporal_shadows = _update_temporal_shadow_slots(p_render_data, rb_data);
+	} else if (rb_data.is_valid()) {
+		rb_data->temporal_shadows.active = false;
+	}
 
 	// check if we need motion vectors
 	bool motion_vectors_required;
@@ -3927,6 +4176,19 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 		u.append_id(texture);
 		uniforms.push_back(u);
 	}
+	{
+		RD::Uniform u;
+		u.binding = 39;
+		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
+
+		RID history;
+		if (p_render_data && rb_data.is_valid() && rb_data->temporal_shadows.active) {
+			history = temporal_shadows->get_history_texture(rb, rb_data->temporal_shadows.history_index);
+		}
+
+		u.append_id(history.is_valid() ? history : texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_2D_ARRAY_WHITE));
+		uniforms.push_back(u);
+	}
 #ifdef MODULE_TEXTURE_STREAMING_ENABLED
 	{
 		RD::Uniform u;
@@ -5439,6 +5701,8 @@ RenderForwardClustered::RenderForwardClustered() {
 	taa = memnew(RendererRD::TAA);
 	fsr2_effect = memnew(RendererRD::FSR2Effect);
 	ss_effects = memnew(RendererRD::SSEffects);
+	// Same directional light buffer layout as the scene shader.
+	temporal_shadows = memnew(RendererRD::TemporalShadows(MAX_DIRECTIONAL_LIGHTS));
 #ifdef METAL_MFXTEMPORAL_ENABLED
 	motion_vectors_store = memnew(RendererRD::MotionVectorsStore);
 	mfx_temporal_effect = memnew(RendererRD::MFXTemporalEffect);
@@ -5449,6 +5713,11 @@ RenderForwardClustered::~RenderForwardClustered() {
 	if (ss_effects != nullptr) {
 		memdelete(ss_effects);
 		ss_effects = nullptr;
+	}
+
+	if (temporal_shadows != nullptr) {
+		memdelete(temporal_shadows);
+		temporal_shadows = nullptr;
 	}
 
 	if (taa != nullptr) {

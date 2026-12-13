@@ -73,6 +73,13 @@ public:
 	uint32_t directional_light_count = 0;
 	bool directional_light_soft_shadows = false;
 
+	/* Temporal shadows */
+	static constexpr uint32_t MAX_TEMPORAL_SHADOW_SLOTS = 4;
+	// Light instances whose shadows are accumulated, by slot. update_light_buffers() stores
+	// their index in the light buffer of their type, or 0xFFFFFFFF if they weren't added to it.
+	RID temporal_shadow_lights[MAX_TEMPORAL_SHADOW_SLOTS];
+	uint32_t temporal_shadow_light_indices[MAX_TEMPORAL_SHADOW_SLOTS] = { 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF };
+
 	bool lightmap_bicubic_filter = false;
 
 	float window_output_max_value = 1.0;

@@ -1,0 +1,309 @@
+/**************************************************************************/
+/*  temporal_shadows.cpp                                                  */
+/**************************************************************************/
+/*                         This file is part of:                          */
+/*                             GODOT ENGINE                               */
+/*                        https://godotengine.org                         */
+/**************************************************************************/
+/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
+/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
+/*                                                                        */
+/* Permission is hereby granted, free of charge, to any person obtaining  */
+/* a copy of this software and associated documentation files (the        */
+/* "Software"), to deal in the Software without restriction, including    */
+/* without limitation the rights to use, copy, modify, merge, publish,    */
+/* distribute, sublicense, and/or sell copies of the Software, and to     */
+/* permit persons to whom the Software is furnished to do so, subject to  */
+/* the following conditions:                                              */
+/*                                                                        */
+/* The above copyright notice and this permission notice shall be         */
+/* included in all copies or substantial portions of the Software.        */
+/*                                                                        */
+/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
+/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
+/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
+/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
+/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
+/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
+/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
+/**************************************************************************/
+
+#include "temporal_shadows.h"
+
+#include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
+#include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
+
+using namespace RendererRD;
+
+#define RB_TEMPORAL_SHADOWS_MASK SNAME("mask")
+#define RB_TEMPORAL_SHADOWS_HISTORY0 SNAME("history0")
+#define RB_TEMPORAL_SHADOWS_HISTORY1 SNAME("history1")
+#define RB_TEMPORAL_SHADOWS_DEPTH0 SNAME("depth0")
+#define RB_TEMPORAL_SHADOWS_DEPTH1 SNAME("depth1")
+
+void TemporalShadows::assign_slots(const SlotCandidate *p_candidates, uint32_t p_candidate_count, RID *r_slots, uint32_t p_slot_count, float p_hysteresis) {
+	struct RankedCandidate {
+		uint32_t index = 0;
+		float score = 0.0;
+
+		bool operator<(const RankedCandidate &p_other) const {
+			// Highest score first. Ties keep the candidate order, so the result doesn't depend on the sort.
+			return score > p_other.score || (score == p_other.score && index < p_other.index);
+		}
+	};
+
+	LocalVector<RankedCandidate> ranked;
+	ranked.resize(p_candidate_count);
+	for (uint32_t i = 0; i < p_candidate_count; i++) {
+		float score = p_candidates[i].score;
+		for (uint32_t s = 0; s < p_slot_count; s++) {
+			if (r_slots[s] == p_candidates[i].light_instance) {
+				score *= p_hysteresis;
+				break;
+			}
+		}
+		ranked[i] = { i, score };
+	}
+	ranked.sort();
+
+	const uint32_t selected_count = MIN(p_slot_count, p_candidate_count);
+
+	// Free the slots of lights that weren't selected.
+	for (uint32_t s = 0; s < p_slot_count; s++) {
+		if (r_slots[s].is_null()) {
+			continue;
+		}
+		bool selected = false;
+		for (uint32_t k = 0; k < selected_count; k++) {
+			if (p_candidates[ranked[k].index].light_instance == r_slots[s]) {
+				selected = true;
+				break;
+			}
+		}
+		if (!selected) {
+			r_slots[s] = RID();
+		}
+	}
+
+	// Selected lights without a slot take the first free one.
+	for (uint32_t k = 0; k < selected_count; k++) {
+		const RID light_instance = p_candidates[ranked[k].index].light_instance;
+		bool has_slot = false;
+		for (uint32_t s = 0; s < p_slot_count; s++) {
+			if (r_slots[s] == light_instance) {
+				has_slot = true;
+				break;
+			}
+		}
+		if (has_slot) {
+			continue;
+		}
+		for (uint32_t s = 0; s < p_slot_count; s++) {
+			if (r_slots[s].is_null()) {
+				r_slots[s] = light_instance;
+				break;
+			}
+		}
+	}
+}
+
+TemporalShadows::TemporalShadows(uint32_t p_max_directional_lights) {
+	String defines = "\n#define MAX_DIRECTIONAL_LIGHT_DATA_STRUCTS " + itos(p_max_directional_lights) + "\n";
+#ifdef REAL_T_IS_DOUBLE
+	// The scene data layout must match the one the scene shaders use.
+	defines += "\n#define USE_DOUBLE_PRECISION\n";
+#endif
+
+	Vector<String> modes;
+	modes.push_back("\n#define MODE_DEPTH\n");
+	modes.push_back("\n#define MODE_MASK\n");
+	modes.push_back("\n#define MODE_RESOLVE\n");
+	shader.initialize(modes, defines);
+	shader_version = shader.version_create();
+
+	for (int i = 0; i < MODE_MAX; i++) {
+		pipelines[i] = RD::get_singleton()->compute_pipeline_create(shader.version_get_shader(shader_version, i));
+	}
+}
+
+TemporalShadows::~TemporalShadows() {
+	shader.version_free(shader_version);
+}
+
+bool TemporalShadows::ensure_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, uint32_t p_slot_capacity) {
+	ERR_FAIL_COND_V(p_render_buffers.is_null(), false);
+	const uint32_t view_count = p_render_buffers->get_view_count();
+
+	if (p_render_buffers->has_texture(RB_SCOPE_TEMPORAL_SHADOWS, RB_TEMPORAL_SHADOWS_HISTORY0)) {
+		// The render buffers free these textures on resize, so only the slot capacity can differ.
+		if (p_render_buffers->get_texture_format(RB_SCOPE_TEMPORAL_SHADOWS, RB_TEMPORAL_SHADOWS_HISTORY0).array_layers == p_slot_capacity * view_count) {
+			return false;
+		}
+		p_render_buffers->clear_context(RB_SCOPE_TEMPORAL_SHADOWS);
+	}
+
+	const Size2i size = p_render_buffers->get_internal_size();
+	RD::TextureFormat tf;
+	tf.width = size.width;
+	tf.height = size.height;
+	tf.texture_type = RD::TEXTURE_TYPE_2D_ARRAY;
+	tf.usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT;
+
+	// Noisy shadow of the light being processed, one layer per view.
+	tf.format = RD::DATA_FORMAT_R16G16_SFLOAT;
+	tf.array_layers = view_count;
+	p_render_buffers->create_texture_from_format(RB_SCOPE_TEMPORAL_SHADOWS, RB_TEMPORAL_SHADOWS_MASK, tf);
+
+	// Accumulated shadow and history length, one layer per slot and view.
+	tf.array_layers = p_slot_capacity * view_count;
+	p_render_buffers->create_texture_from_format(RB_SCOPE_TEMPORAL_SHADOWS, RB_TEMPORAL_SHADOWS_HISTORY0, tf);
+	p_render_buffers->create_texture_from_format(RB_SCOPE_TEMPORAL_SHADOWS, RB_TEMPORAL_SHADOWS_HISTORY1, tf);
+
+	// Linear depth, to detect disocclusions.
+	tf.format = RD::DATA_FORMAT_R32_SFLOAT;
+	tf.array_layers = view_count;
+	p_render_buffers->create_texture_from_format(RB_SCOPE_TEMPORAL_SHADOWS, RB_TEMPORAL_SHADOWS_DEPTH0, tf);
+	p_render_buffers->create_texture_from_format(RB_SCOPE_TEMPORAL_SHADOWS, RB_TEMPORAL_SHADOWS_DEPTH1, tf);
+
+	return true;
+}
+
+RID TemporalShadows::get_history_texture(Ref<RenderSceneBuffersRD> p_render_buffers, uint32_t p_history_index) const {
+	ERR_FAIL_COND_V(p_render_buffers.is_null(), RID());
+	const StringName name = p_history_index ? RB_TEMPORAL_SHADOWS_HISTORY1 : RB_TEMPORAL_SHADOWS_HISTORY0;
+	if (!p_render_buffers->has_texture(RB_SCOPE_TEMPORAL_SHADOWS, name)) {
+		return RID();
+	}
+	return p_render_buffers->get_texture(RB_SCOPE_TEMPORAL_SHADOWS, name);
+}
+
+void TemporalShadows::process(Ref<RenderSceneBuffersRD> p_render_buffers, const ProcessParams &p_params) {
+	ERR_FAIL_COND(p_render_buffers.is_null());
+	UniformSetCacheRD *uniform_set_cache = UniformSetCacheRD::get_singleton();
+	ERR_FAIL_NULL(uniform_set_cache);
+	MaterialStorage *material_storage = MaterialStorage::get_singleton();
+	ERR_FAIL_NULL(material_storage);
+	RD *rd = RD::get_singleton();
+
+	const Size2i size = p_render_buffers->get_internal_size();
+	const uint32_t view_count = p_render_buffers->get_view_count();
+
+	RID mask = p_render_buffers->get_texture(RB_SCOPE_TEMPORAL_SHADOWS, RB_TEMPORAL_SHADOWS_MASK);
+	RID history = get_history_texture(p_render_buffers, p_params.history_index);
+	RID prev_history = get_history_texture(p_render_buffers, 1 - p_params.history_index);
+	RID linear_depth = p_render_buffers->get_texture(RB_SCOPE_TEMPORAL_SHADOWS, p_params.history_index ? RB_TEMPORAL_SHADOWS_DEPTH1 : RB_TEMPORAL_SHADOWS_DEPTH0);
+	RID prev_linear_depth = p_render_buffers->get_texture(RB_SCOPE_TEMPORAL_SHADOWS, p_params.history_index ? RB_TEMPORAL_SHADOWS_DEPTH0 : RB_TEMPORAL_SHADOWS_DEPTH1);
+
+	RID nearest_sampler_rd = material_storage->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_NEAREST, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
+	RID linear_sampler_rd = material_storage->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_LINEAR, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
+
+	RID depth_shader = shader.version_get_shader(shader_version, MODE_DEPTH);
+	RID mask_shader = shader.version_get_shader(shader_version, MODE_MASK);
+	RID resolve_shader = shader.version_get_shader(shader_version, MODE_RESOLVE);
+	ERR_FAIL_COND(depth_shader.is_null() || mask_shader.is_null() || resolve_shader.is_null());
+
+	RD::Uniform u_scene_data(RD::UNIFORM_TYPE_UNIFORM_BUFFER, 0, p_params.scene_uniform_buffer);
+	RD::Uniform u_nearest_sampler(RD::UNIFORM_TYPE_SAMPLER, 1, nearest_sampler_rd);
+
+	// Row 2 of the transform from the current to the previous view space gives the previous depth.
+	const Transform3D &view_to_prev_view = p_params.view_to_prev_view;
+	const float prev_view_z[4] = { (float)view_to_prev_view.basis.rows[2][0], (float)view_to_prev_view.basis.rows[2][1], (float)view_to_prev_view.basis.rows[2][2], (float)view_to_prev_view.origin.z };
+
+	for (uint32_t v = 0; v < view_count; v++) {
+		RD::Uniform u_depth_buffer(RD::UNIFORM_TYPE_TEXTURE, 2, p_render_buffers->get_depth_texture(v));
+
+		PushConstant base = {};
+		base.screen_size[0] = size.width;
+		base.screen_size[1] = size.height;
+		base.view = v;
+
+		RD::ComputeListID compute_list = rd->compute_list_begin();
+
+		{
+			// Linear depth of this frame, which the next frame uses to detect disocclusions.
+			PushConstant push_constant = base;
+			push_constant.rect_size[0] = size.width;
+			push_constant.rect_size[1] = size.height;
+
+			RD::Uniform u_linear_depth(RD::UNIFORM_TYPE_IMAGE, 3, linear_depth);
+			rd->compute_list_bind_compute_pipeline(compute_list, pipelines[MODE_DEPTH]);
+			rd->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(depth_shader, 0, u_scene_data, u_nearest_sampler, u_depth_buffer, u_linear_depth), 0);
+			rd->compute_list_set_push_constant(compute_list, &push_constant, sizeof(PushConstant));
+			rd->compute_list_dispatch_threads(compute_list, size.width, size.height, 1);
+			rd->compute_list_add_barrier(compute_list);
+		}
+
+		for (uint32_t i = 0; i < p_params.slot_count; i++) {
+			const Slot &slot = p_params.slots[i];
+			if (slot.rect.size.width <= 0 || slot.rect.size.height <= 0) {
+				continue;
+			}
+
+			PushConstant slot_base = base;
+			slot_base.rect_offset[0] = slot.rect.position.x;
+			slot_base.rect_offset[1] = slot.rect.position.y;
+			slot_base.rect_size[0] = slot.rect.size.width;
+			slot_base.rect_size[1] = slot.rect.size.height;
+			slot_base.layer = slot.index * view_count + v;
+
+			{
+				MaskPushConstant push_constant = {};
+				push_constant.base = slot_base;
+				push_constant.light_type = slot.light_type;
+				push_constant.light_index = slot.light_index;
+				push_constant.frame = p_params.frame;
+				push_constant.use_directional_soft_shadows = p_params.use_directional_soft_shadows;
+				push_constant.soft_shadow_samples = p_params.soft_shadow_samples;
+				push_constant.penumbra_shadow_samples = p_params.penumbra_shadow_samples;
+				push_constant.directional_soft_shadow_samples = p_params.directional_soft_shadow_samples;
+				push_constant.directional_penumbra_shadow_samples = p_params.directional_penumbra_shadow_samples;
+
+				RD::Uniform u_shadow_sampler(RD::UNIFORM_TYPE_SAMPLER, 3, p_params.shadow_sampler);
+				RD::Uniform u_linear_sampler(RD::UNIFORM_TYPE_SAMPLER, 4, linear_sampler_rd);
+				RD::Uniform u_shadow_atlas(RD::UNIFORM_TYPE_TEXTURE, 5, p_params.shadow_atlas);
+				RD::Uniform u_directional_shadow_atlas(RD::UNIFORM_TYPE_TEXTURE, 6, p_params.directional_shadow_atlas);
+				RD::Uniform u_omni_lights(RD::UNIFORM_TYPE_STORAGE_BUFFER, 7, p_params.omni_light_buffer);
+				RD::Uniform u_spot_lights(RD::UNIFORM_TYPE_STORAGE_BUFFER, 8, p_params.spot_light_buffer);
+				RD::Uniform u_area_lights(RD::UNIFORM_TYPE_STORAGE_BUFFER, 9, p_params.area_light_buffer);
+				RD::Uniform u_directional_lights(RD::UNIFORM_TYPE_UNIFORM_BUFFER, 10, p_params.directional_light_buffer);
+				RD::Uniform u_normal_roughness(RD::UNIFORM_TYPE_TEXTURE, 11, p_params.normal_roughness[v]);
+				RD::Uniform u_mask(RD::UNIFORM_TYPE_IMAGE, 12, mask);
+
+				rd->compute_list_bind_compute_pipeline(compute_list, pipelines[MODE_MASK]);
+				rd->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(mask_shader, 0, u_scene_data, u_nearest_sampler, u_depth_buffer, u_shadow_sampler, u_linear_sampler, u_shadow_atlas, u_directional_shadow_atlas, u_omni_lights, u_spot_lights, u_area_lights, u_directional_lights, u_normal_roughness, u_mask), 0);
+				rd->compute_list_set_push_constant(compute_list, &push_constant, sizeof(MaskPushConstant));
+				rd->compute_list_dispatch_threads(compute_list, slot.rect.size.width, slot.rect.size.height, 1);
+				rd->compute_list_add_barrier(compute_list);
+			}
+
+			{
+				ResolvePushConstant push_constant = {};
+				push_constant.base = slot_base;
+				push_constant.prev_rect[0] = slot.prev_rect.position.x;
+				push_constant.prev_rect[1] = slot.prev_rect.position.y;
+				push_constant.prev_rect[2] = slot.prev_rect.size.width;
+				push_constant.prev_rect[3] = slot.prev_rect.size.height;
+				for (int j = 0; j < 4; j++) {
+					push_constant.prev_view_z[j] = prev_view_z[j];
+				}
+				push_constant.flags = slot.reset ? RESOLVE_FLAG_RESET : 0;
+
+				RD::Uniform u_mask(RD::UNIFORM_TYPE_TEXTURE, 3, mask);
+				RD::Uniform u_linear_depth(RD::UNIFORM_TYPE_TEXTURE, 4, linear_depth);
+				RD::Uniform u_prev_linear_depth(RD::UNIFORM_TYPE_TEXTURE, 5, prev_linear_depth);
+				RD::Uniform u_normal_roughness(RD::UNIFORM_TYPE_TEXTURE, 6, p_params.normal_roughness[v]);
+				RD::Uniform u_velocity(RD::UNIFORM_TYPE_TEXTURE, 7, p_render_buffers->get_velocity_buffer(false, v));
+				RD::Uniform u_prev_history(RD::UNIFORM_TYPE_TEXTURE, 8, prev_history);
+				RD::Uniform u_history(RD::UNIFORM_TYPE_IMAGE, 9, history);
+
+				rd->compute_list_bind_compute_pipeline(compute_list, pipelines[MODE_RESOLVE]);
+				rd->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(resolve_shader, 0, u_scene_data, u_nearest_sampler, u_depth_buffer, u_mask, u_linear_depth, u_prev_linear_depth, u_normal_roughness, u_velocity, u_prev_history, u_history), 0);
+				rd->compute_list_set_push_constant(compute_list, &push_constant, sizeof(ResolvePushConstant));
+				rd->compute_list_dispatch_threads(compute_list, slot.rect.size.width, slot.rect.size.height, 1);
+				rd->compute_list_add_barrier(compute_list);
+			}
+		}
+
+		rd->compute_list_end();
+	}
+}

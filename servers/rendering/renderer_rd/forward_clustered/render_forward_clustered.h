@@ -37,6 +37,7 @@
 #include "servers/rendering/renderer_rd/effects/motion_vectors_store.h"
 #include "servers/rendering/renderer_rd/effects/ss_effects.h"
 #include "servers/rendering/renderer_rd/effects/taa.h"
+#include "servers/rendering/renderer_rd/effects/temporal_shadows.h"
 #include "servers/rendering/renderer_rd/forward_clustered/scene_shader_forward_clustered.h"
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/best_fit_normal.glsl.gen.h"
@@ -115,6 +116,20 @@ public:
 			RendererRD::SSEffects::SSRRenderBuffers ssr;
 			RendererRD::SSEffects::SSCSRenderBuffers sscs;
 		} ss_effects_data;
+
+		struct TemporalShadowsData {
+			RID slot_lights[RenderDataRD::MAX_TEMPORAL_SHADOW_SLOTS];
+			uint64_t slot_light_versions[RenderDataRD::MAX_TEMPORAL_SHADOW_SLOTS] = {};
+			Rect2i slot_rects[RenderDataRD::MAX_TEMPORAL_SHADOW_SLOTS]; // Screen area covered by the light this frame.
+			Rect2i slot_prev_rects[RenderDataRD::MAX_TEMPORAL_SHADOW_SLOTS]; // Where the history was written last frame.
+			bool slot_reset[RenderDataRD::MAX_TEMPORAL_SHADOW_SLOTS] = {};
+
+			uint64_t last_frame = 0; // Frame number of the last frame rendered with temporal shadows.
+			uint32_t frame = 0; // Frames rendered with temporal shadows, which varies the shadow noise.
+			uint32_t history_index = 0; // History written in the current frame.
+			uint32_t slot_capacity = 0;
+			bool active = false; // Whether any light is accumulated in the current frame.
+		} temporal_shadows;
 
 		enum DepthFrameBufferType {
 			DEPTH_FB,
@@ -303,6 +318,7 @@ private:
 		SCREEN_SPACE_EFFECTS_FLAGS_USE_SSR = (1 << 2),
 		SCREEN_SPACE_EFFECTS_FLAGS_RESOLVE_SSR = (1 << 3),
 		SCREEN_SPACE_EFFECTS_FLAGS_USE_SSCS = (1 << 4),
+		SCREEN_SPACE_EFFECTS_FLAGS_USE_TEMPORAL_SHADOWS = (1 << 5),
 	};
 
 	struct SceneState {
@@ -766,6 +782,7 @@ private:
 	RendererRD::TAA *taa = nullptr;
 	RendererRD::FSR2Effect *fsr2_effect = nullptr;
 	RendererRD::SSEffects *ss_effects = nullptr;
+	RendererRD::TemporalShadows *temporal_shadows = nullptr;
 
 #ifdef METAL_MFXTEMPORAL_ENABLED
 	RendererRD::MFXTemporalEffect *mfx_temporal_effect = nullptr;
@@ -800,6 +817,8 @@ private:
 	void _process_sscs(Ref<RenderSceneBuffersRD> p_render_buffers, const Projection *p_projections, const Transform3D &p_transform, const LocalVector<int> &p_contact_shadows, const RenderShadowData *p_render_shadows, float p_taa_frame_count);
 	void _copy_framebuffer_to_ss_effects(Ref<RenderSceneBuffersRD> p_render_buffers, bool p_use_ssil, bool p_use_ssr);
 	void _pre_opaque_render(RenderDataRD *p_render_data, bool p_use_ssao, bool p_use_ssil, bool p_use_ssr, bool p_use_sscs, bool p_use_gi, const RID *p_normal_roughness_slices, const RID *p_voxel_gi_buffer_slices);
+	bool _update_temporal_shadow_slots(RenderDataRD *p_render_data, Ref<RenderBufferDataForwardClustered> &p_rb_data);
+	void _process_temporal_shadows(RenderDataRD *p_render_data, const RID *p_normal_roughness_slices);
 	void _process_sss(Ref<RenderSceneBuffersRD> p_render_buffers, const Projection &p_camera);
 
 	/* Debug */
