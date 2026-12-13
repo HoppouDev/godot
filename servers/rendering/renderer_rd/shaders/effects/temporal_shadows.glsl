@@ -38,7 +38,8 @@ layout(set = 0, binding = 2) uniform texture2D depth_buffer;
 #define FLAG_RESET (1 << 0)
 #define FLAG_LIGHT_MOVED (1 << 1)
 
-#define MAX_SLOTS 4
+// The most slots one tier can have, see TemporalShadows::MAX_SLOTS.
+#define MAX_SLOTS 8
 
 layout(push_constant, std430) uniform Params {
 	ivec2 rect_offset;
@@ -46,6 +47,10 @@ layout(push_constant, std430) uniform Params {
 	ivec2 screen_size;
 	uint view;
 	uint layer;
+	uint scale; // Screen pixels per texel along each axis: 1 at full resolution, 2 at half resolution.
+	uint pad0;
+	uint pad1;
+	uint pad2;
 
 #ifdef MODE_MASK
 	uint light_type;
@@ -74,19 +79,30 @@ float read_depth(ivec2 p_pos) {
 	return texelFetch(sampler2D(depth_buffer, nearest_sampler), clamp(p_pos, ivec2(0), params.screen_size - 1), 0).r;
 }
 
+// The texels of the mask, history and linear depth cover params.scale by params.scale screen pixels,
+// and are evaluated at the first of them.
+ivec2 get_texel_count() {
+	return (params.screen_size + int(params.scale) - 1) / int(params.scale);
+}
+
+ivec2 texel_to_screen(ivec2 p_texel) {
+	return min(p_texel * int(params.scale), params.screen_size - 1);
+}
+
 #ifdef MODE_DEPTH
 
 layout(r32f, set = 0, binding = 3) uniform restrict writeonly image2DArray linear_depth_image;
 
 void main() {
 	ivec2 pos = ivec2(gl_GlobalInvocationID.xy);
-	if (any(greaterThanEqual(pos, params.screen_size))) {
+	if (any(greaterThanEqual(pos, get_texel_count()))) {
 		return;
 	}
 
-	float depth = read_depth(pos);
+	ivec2 screen_pos = texel_to_screen(pos);
+	float depth = read_depth(screen_pos);
 	// Reverse-Z: a depth of 0 is the far plane, which is the sky. Store 0 so it never matches.
-	float linear_depth = depth > 0.0 ? -reconstruct_view_pos(pos, depth).z : 0.0;
+	float linear_depth = depth > 0.0 ? -reconstruct_view_pos(screen_pos, depth).z : 0.0;
 	imageStore(linear_depth_image, ivec3(pos, params.view), vec4(linear_depth));
 }
 
@@ -199,8 +215,9 @@ void main() {
 	if (any(greaterThanEqual(gl_GlobalInvocationID.xy, uvec2(params.rect_size)))) {
 		return;
 	}
-	ivec2 pos = params.rect_offset + ivec2(gl_GlobalInvocationID.xy);
-	ivec3 out_pos = ivec3(pos, params.view);
+	ivec2 texel = params.rect_offset + ivec2(gl_GlobalInvocationID.xy);
+	ivec3 out_pos = ivec3(texel, params.view);
+	ivec2 pos = texel_to_screen(texel);
 
 	float depth = read_depth(pos);
 	if (depth == 0.0) {
@@ -318,7 +335,7 @@ bool get_shadow_prev_uv(vec3 p_vertex, vec3 p_normal, float p_blocker_distance, 
 	vec3 blocker_screen = project(scene_data_block.data.projection_matrix_view[params.view], blocker);
 	if (all(greaterThanEqual(blocker_screen.xy, vec2(0.0))) && all(lessThan(blocker_screen.xy, vec2(1.0)))) {
 		ivec2 blocker_pos = ivec2(blocker_screen.xy * vec2(params.screen_size));
-		float visible_depth = texelFetch(sampler2DArray(linear_depth_texture, nearest_sampler), ivec3(blocker_pos, params.view), 0).r;
+		float visible_depth = texelFetch(sampler2DArray(linear_depth_texture, nearest_sampler), ivec3(blocker_pos / int(params.scale), params.view), 0).r;
 		bool dynamic_caster = texelFetch(sampler2D(normal_roughness_buffer, nearest_sampler), blocker_pos, 0).w > 0.5;
 		// The blocker point is on the side facing the light, which is visible if the camera is near the
 		// light, otherwise the visible surface of the same object is close enough to share its motion.
@@ -392,7 +409,7 @@ void load_tile_normal_depth() {
 			tile_normal_depth[i] = vec4(0.0);
 			continue;
 		}
-		vec3 normal = texelFetch(sampler2D(normal_roughness_buffer, nearest_sampler), pos, 0).xyz * 2.0 - 1.0;
+		vec3 normal = texelFetch(sampler2D(normal_roughness_buffer, nearest_sampler), texel_to_screen(pos), 0).xyz * 2.0 - 1.0;
 		float linear_depth = texelFetch(sampler2DArray(linear_depth_texture, nearest_sampler), ivec3(pos, params.view), 0).r;
 		tile_normal_depth[i] = vec4(normalize(normal), linear_depth);
 	}
@@ -426,6 +443,7 @@ void main() {
 	}
 	ivec2 pos = params.rect_offset + ivec2(gl_GlobalInvocationID.xy);
 	ivec3 out_pos = ivec3(pos, params.layer);
+	ivec2 screen_pos = texel_to_screen(pos);
 	uint center = (gl_LocalInvocationID.y + TILE_BORDER) * TILE_SIZE + gl_LocalInvocationID.x + TILE_BORDER;
 
 	vec4 center_normal_depth = tile_normal_depth[center];
@@ -478,19 +496,19 @@ void main() {
 	}
 
 	// Godot's motion vectors point from the current to the previous position, in UV units.
-	vec2 velocity = texelFetch(sampler2D(velocity_buffer, nearest_sampler), pos, 0).xy;
-	vec2 prev_uv = (vec2(pos) + 0.5) / vec2(params.screen_size) + velocity;
+	vec2 velocity = texelFetch(sampler2D(velocity_buffer, nearest_sampler), screen_pos, 0).xy;
+	vec2 prev_uv = (vec2(screen_pos) + 0.5) / vec2(params.screen_size) + velocity;
 	bool moving = length(velocity * vec2(params.screen_size)) > 0.25;
 
 	// Values over 0.5 mark dynamic objects, see the depth pre-pass in scene_forward_clustered.glsl.
-	bool dynamic_receiver = texelFetch(sampler2D(normal_roughness_buffer, nearest_sampler), pos, 0).w > 0.5;
+	bool dynamic_receiver = texelFetch(sampler2D(normal_roughness_buffer, nearest_sampler), screen_pos, 0).w > 0.5;
 
 	// Where the surface was last frame, to reject history that belonged to another surface.
 	float expected_prev_depth = center_depth;
 	float depth_tolerance = 0.1;
 	bool shadow_moved = false;
 	if (!dynamic_receiver) {
-		vec3 vertex = reconstruct_view_pos(pos, read_depth(pos));
+		vec3 vertex = reconstruct_view_pos(screen_pos, read_depth(screen_pos));
 		vec3 prev_vertex = vertex;
 		if (blocker_distance > 0.0 || bool(params.flags & FLAG_LIGHT_MOVED)) {
 			shadow_moved = get_shadow_prev_uv(vertex, center_normal_depth.xyz, blocker_distance, prev_uv, prev_vertex);
@@ -502,7 +520,8 @@ void main() {
 	float history = 0.0;
 	float history_length = 0.0;
 	if (!bool(params.flags & FLAG_RESET)) {
-		vec2 history_pos = prev_uv * vec2(params.screen_size) - 0.5;
+		// Texel i holds screen pixel i * scale, whose center is at i * scale + 0.5.
+		vec2 history_pos = (prev_uv * vec2(params.screen_size) - 0.5) / float(params.scale);
 		ivec2 base = ivec2(floor(history_pos));
 		vec2 f = history_pos - vec2(base);
 		ivec2 prev_rect_end = params.prev_rect.xy + params.prev_rect.zw;

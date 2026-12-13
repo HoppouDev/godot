@@ -163,19 +163,41 @@ void TemporalShadows::_update_mask_pipeline(const ProcessParams &p_params) {
 	mask_specialization = specialization;
 }
 
-bool TemporalShadows::ensure_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, uint32_t p_slot_capacity) {
+static StringName _get_scope(TemporalShadows::Tier p_tier) {
+	return p_tier == TemporalShadows::TIER_HALF_RESOLUTION ? RB_SCOPE_TEMPORAL_SHADOWS_HALF : RB_SCOPE_TEMPORAL_SHADOWS;
+}
+
+static uint32_t _get_scale(TemporalShadows::Tier p_tier) {
+	return p_tier == TemporalShadows::TIER_HALF_RESOLUTION ? 2 : 1;
+}
+
+Size2i TemporalShadows::get_tier_size(Tier p_tier, const Size2i &p_screen_size) {
+	const int scale = _get_scale(p_tier);
+	return (p_screen_size + Size2i(scale - 1, scale - 1)) / scale;
+}
+
+Rect2i TemporalShadows::get_tier_rect(Tier p_tier, const Rect2i &p_screen_rect) {
+	// Screen rects never have negative coordinates, so the division rounds down.
+	const int scale = _get_scale(p_tier);
+	const Point2i begin = p_screen_rect.position / scale;
+	const Point2i end = (p_screen_rect.get_end() + Point2i(scale - 1, scale - 1)) / scale;
+	return Rect2i(begin, end - begin);
+}
+
+bool TemporalShadows::ensure_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, Tier p_tier, uint32_t p_slot_capacity) {
 	ERR_FAIL_COND_V(p_render_buffers.is_null(), false);
 	const uint32_t view_count = p_render_buffers->get_view_count();
+	const StringName scope = _get_scope(p_tier);
 
-	if (p_render_buffers->has_texture(RB_SCOPE_TEMPORAL_SHADOWS, RB_TEMPORAL_SHADOWS_HISTORY0)) {
+	if (p_render_buffers->has_texture(scope, RB_TEMPORAL_SHADOWS_HISTORY0)) {
 		// The render buffers free these textures on resize, so only the slot capacity can differ.
-		if (p_render_buffers->get_texture_format(RB_SCOPE_TEMPORAL_SHADOWS, RB_TEMPORAL_SHADOWS_HISTORY0).array_layers == p_slot_capacity * view_count) {
+		if (p_render_buffers->get_texture_format(scope, RB_TEMPORAL_SHADOWS_HISTORY0).array_layers == p_slot_capacity * view_count) {
 			return false;
 		}
-		p_render_buffers->clear_context(RB_SCOPE_TEMPORAL_SHADOWS);
+		p_render_buffers->clear_context(scope);
 	}
 
-	const Size2i size = p_render_buffers->get_internal_size();
+	const Size2i size = get_tier_size(p_tier, p_render_buffers->get_internal_size());
 	RD::TextureFormat tf;
 	tf.width = size.width;
 	tf.height = size.height;
@@ -185,42 +207,42 @@ bool TemporalShadows::ensure_buffers(Ref<RenderSceneBuffersRD> p_render_buffers,
 	// Noisy shadow of the light being processed, one layer per view.
 	tf.format = RD::DATA_FORMAT_R16G16_SFLOAT;
 	tf.array_layers = view_count;
-	p_render_buffers->create_texture_from_format(RB_SCOPE_TEMPORAL_SHADOWS, RB_TEMPORAL_SHADOWS_MASK, tf);
+	p_render_buffers->create_texture_from_format(scope, RB_TEMPORAL_SHADOWS_MASK, tf);
 
 	// Accumulated shadow and history length, one layer per slot and view.
 	tf.array_layers = p_slot_capacity * view_count;
-	p_render_buffers->create_texture_from_format(RB_SCOPE_TEMPORAL_SHADOWS, RB_TEMPORAL_SHADOWS_HISTORY0, tf);
-	p_render_buffers->create_texture_from_format(RB_SCOPE_TEMPORAL_SHADOWS, RB_TEMPORAL_SHADOWS_HISTORY1, tf);
+	p_render_buffers->create_texture_from_format(scope, RB_TEMPORAL_SHADOWS_HISTORY0, tf);
+	p_render_buffers->create_texture_from_format(scope, RB_TEMPORAL_SHADOWS_HISTORY1, tf);
 
 	// Linear depth, to detect disocclusions.
 	tf.format = RD::DATA_FORMAT_R32_SFLOAT;
 	tf.array_layers = view_count;
-	p_render_buffers->create_texture_from_format(RB_SCOPE_TEMPORAL_SHADOWS, RB_TEMPORAL_SHADOWS_DEPTH0, tf);
-	p_render_buffers->create_texture_from_format(RB_SCOPE_TEMPORAL_SHADOWS, RB_TEMPORAL_SHADOWS_DEPTH1, tf);
+	p_render_buffers->create_texture_from_format(scope, RB_TEMPORAL_SHADOWS_DEPTH0, tf);
+	p_render_buffers->create_texture_from_format(scope, RB_TEMPORAL_SHADOWS_DEPTH1, tf);
 
 	return true;
 }
 
-RID TemporalShadows::get_linear_depth_texture(Ref<RenderSceneBuffersRD> p_render_buffers, uint32_t p_history_index) const {
+RID TemporalShadows::get_linear_depth_texture(Ref<RenderSceneBuffersRD> p_render_buffers, Tier p_tier, uint32_t p_history_index) const {
 	ERR_FAIL_COND_V(p_render_buffers.is_null(), RID());
 	const StringName name = p_history_index ? RB_TEMPORAL_SHADOWS_DEPTH1 : RB_TEMPORAL_SHADOWS_DEPTH0;
-	if (!p_render_buffers->has_texture(RB_SCOPE_TEMPORAL_SHADOWS, name)) {
+	if (!p_render_buffers->has_texture(_get_scope(p_tier), name)) {
 		return RID();
 	}
-	return p_render_buffers->get_texture(RB_SCOPE_TEMPORAL_SHADOWS, name);
+	return p_render_buffers->get_texture(_get_scope(p_tier), name);
 }
 
 uint32_t TemporalShadows::get_resolve_uniform_buffer_size() {
 	return sizeof(ResolveUniformBuffer);
 }
 
-RID TemporalShadows::get_history_texture(Ref<RenderSceneBuffersRD> p_render_buffers, uint32_t p_history_index) const {
+RID TemporalShadows::get_history_texture(Ref<RenderSceneBuffersRD> p_render_buffers, Tier p_tier, uint32_t p_history_index) const {
 	ERR_FAIL_COND_V(p_render_buffers.is_null(), RID());
 	const StringName name = p_history_index ? RB_TEMPORAL_SHADOWS_HISTORY1 : RB_TEMPORAL_SHADOWS_HISTORY0;
-	if (!p_render_buffers->has_texture(RB_SCOPE_TEMPORAL_SHADOWS, name)) {
+	if (!p_render_buffers->has_texture(_get_scope(p_tier), name)) {
 		return RID();
 	}
-	return p_render_buffers->get_texture(RB_SCOPE_TEMPORAL_SHADOWS, name);
+	return p_render_buffers->get_texture(_get_scope(p_tier), name);
 }
 
 void TemporalShadows::process(Ref<RenderSceneBuffersRD> p_render_buffers, const ProcessParams &p_params) {
@@ -234,14 +256,16 @@ void TemporalShadows::process(Ref<RenderSceneBuffersRD> p_render_buffers, const 
 	_ensure_shader();
 	_update_mask_pipeline(p_params);
 
-	const Size2i size = p_render_buffers->get_internal_size();
+	const Size2i screen_size = p_render_buffers->get_internal_size();
+	// Everything below is in texels of the tier's buffers, except screen_size.
+	const Size2i size = get_tier_size(p_params.tier, screen_size);
 	const uint32_t view_count = p_render_buffers->get_view_count();
 
-	RID mask = p_render_buffers->get_texture(RB_SCOPE_TEMPORAL_SHADOWS, RB_TEMPORAL_SHADOWS_MASK);
-	RID history = get_history_texture(p_render_buffers, p_params.history_index);
-	RID prev_history = get_history_texture(p_render_buffers, 1 - p_params.history_index);
-	RID linear_depth = p_render_buffers->get_texture(RB_SCOPE_TEMPORAL_SHADOWS, p_params.history_index ? RB_TEMPORAL_SHADOWS_DEPTH1 : RB_TEMPORAL_SHADOWS_DEPTH0);
-	RID prev_linear_depth = p_render_buffers->get_texture(RB_SCOPE_TEMPORAL_SHADOWS, p_params.history_index ? RB_TEMPORAL_SHADOWS_DEPTH0 : RB_TEMPORAL_SHADOWS_DEPTH1);
+	RID mask = p_render_buffers->get_texture(_get_scope(p_params.tier), RB_TEMPORAL_SHADOWS_MASK);
+	RID history = get_history_texture(p_render_buffers, p_params.tier, p_params.history_index);
+	RID prev_history = get_history_texture(p_render_buffers, p_params.tier, 1 - p_params.history_index);
+	RID linear_depth = get_linear_depth_texture(p_render_buffers, p_params.tier, p_params.history_index);
+	RID prev_linear_depth = get_linear_depth_texture(p_render_buffers, p_params.tier, 1 - p_params.history_index);
 
 	RID nearest_sampler_rd = material_storage->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_NEAREST, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
 	RID linear_sampler_rd = material_storage->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_LINEAR, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
@@ -273,9 +297,10 @@ void TemporalShadows::process(Ref<RenderSceneBuffersRD> p_render_buffers, const 
 		RD::Uniform u_depth_buffer(RD::UNIFORM_TYPE_TEXTURE, 2, p_render_buffers->get_depth_texture(v));
 
 		PushConstant base = {};
-		base.screen_size[0] = size.width;
-		base.screen_size[1] = size.height;
+		base.screen_size[0] = screen_size.width;
+		base.screen_size[1] = screen_size.height;
 		base.view = v;
+		base.scale = _get_scale(p_params.tier);
 
 		RD::ComputeListID compute_list = rd->compute_list_begin();
 
@@ -295,15 +320,16 @@ void TemporalShadows::process(Ref<RenderSceneBuffersRD> p_render_buffers, const 
 
 		for (uint32_t i = 0; i < p_params.slot_count; i++) {
 			const Slot &slot = p_params.slots[i];
-			if (slot.rect.size.width <= 0 || slot.rect.size.height <= 0) {
+			const Rect2i rect = get_tier_rect(p_params.tier, slot.rect);
+			if (rect.size.width <= 0 || rect.size.height <= 0) {
 				continue;
 			}
 
 			PushConstant slot_base = base;
-			slot_base.rect_offset[0] = slot.rect.position.x;
-			slot_base.rect_offset[1] = slot.rect.position.y;
-			slot_base.rect_size[0] = slot.rect.size.width;
-			slot_base.rect_size[1] = slot.rect.size.height;
+			slot_base.rect_offset[0] = rect.position.x;
+			slot_base.rect_offset[1] = rect.position.y;
+			slot_base.rect_size[0] = rect.size.width;
+			slot_base.rect_size[1] = rect.size.height;
 			slot_base.layer = slot.index * view_count + v;
 
 			{
@@ -327,17 +353,18 @@ void TemporalShadows::process(Ref<RenderSceneBuffersRD> p_render_buffers, const 
 				rd->compute_list_bind_compute_pipeline(compute_list, pipelines[MODE_MASK]);
 				rd->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(mask_shader, 0, u_scene_data, u_nearest_sampler, u_depth_buffer, u_shadow_sampler, u_linear_sampler, u_shadow_atlas, u_directional_shadow_atlas, u_omni_lights, u_spot_lights, u_area_lights, u_directional_lights, u_normal_roughness, u_mask), 0);
 				rd->compute_list_set_push_constant(compute_list, &push_constant, sizeof(MaskPushConstant));
-				rd->compute_list_dispatch_threads(compute_list, slot.rect.size.width, slot.rect.size.height, 1);
+				rd->compute_list_dispatch_threads(compute_list, rect.size.width, rect.size.height, 1);
 				rd->compute_list_add_barrier(compute_list);
 			}
 
 			{
 				ResolvePushConstant push_constant = {};
 				push_constant.base = slot_base;
-				push_constant.prev_rect[0] = slot.prev_rect.position.x;
-				push_constant.prev_rect[1] = slot.prev_rect.position.y;
-				push_constant.prev_rect[2] = slot.prev_rect.size.width;
-				push_constant.prev_rect[3] = slot.prev_rect.size.height;
+				const Rect2i prev_rect = get_tier_rect(p_params.tier, slot.prev_rect);
+				push_constant.prev_rect[0] = prev_rect.position.x;
+				push_constant.prev_rect[1] = prev_rect.position.y;
+				push_constant.prev_rect[2] = prev_rect.size.width;
+				push_constant.prev_rect[3] = prev_rect.size.height;
 				push_constant.slot = slot.index;
 				push_constant.multiview = view_count > 1;
 				push_constant.flags = slot.reset ? RESOLVE_FLAG_RESET : 0;
@@ -356,7 +383,7 @@ void TemporalShadows::process(Ref<RenderSceneBuffersRD> p_render_buffers, const 
 				rd->compute_list_bind_compute_pipeline(compute_list, pipelines[MODE_RESOLVE]);
 				rd->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(resolve_shader, 0, u_scene_data, u_nearest_sampler, u_depth_buffer, u_mask, u_linear_depth, u_prev_linear_depth, u_normal_roughness, u_velocity, u_prev_history, u_history, u_resolve_data), 0);
 				rd->compute_list_set_push_constant(compute_list, &push_constant, sizeof(ResolvePushConstant));
-				rd->compute_list_dispatch_threads(compute_list, slot.rect.size.width, slot.rect.size.height, 1);
+				rd->compute_list_dispatch_threads(compute_list, rect.size.width, rect.size.height, 1);
 				rd->compute_list_add_barrier(compute_list);
 			}
 		}

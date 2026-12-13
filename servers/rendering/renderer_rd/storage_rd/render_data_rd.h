@@ -74,11 +74,15 @@ public:
 	bool directional_light_soft_shadows = false;
 
 	/* Temporal shadows */
-	static constexpr uint32_t MAX_TEMPORAL_SHADOW_SLOTS = 4;
+	// The full resolution slots come first, then the half resolution ones.
+	static constexpr uint32_t MAX_TEMPORAL_SHADOW_FULL_RESOLUTION_SLOTS = 4;
+	static constexpr uint32_t MAX_TEMPORAL_SHADOW_HALF_RESOLUTION_SLOTS = 8;
+	static constexpr uint32_t MAX_TEMPORAL_SHADOW_SLOTS = MAX_TEMPORAL_SHADOW_FULL_RESOLUTION_SLOTS + MAX_TEMPORAL_SHADOW_HALF_RESOLUTION_SLOTS;
 	// Light instances whose shadows are accumulated, by slot. update_light_buffers() stores
 	// their index in the light buffer of their type, or 0xFFFFFFFF if they weren't added to it.
 	RID temporal_shadow_lights[MAX_TEMPORAL_SHADOW_SLOTS];
-	uint32_t temporal_shadow_light_indices[MAX_TEMPORAL_SHADOW_SLOTS] = { 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF };
+	uint32_t temporal_shadow_light_indices[MAX_TEMPORAL_SHADOW_SLOTS] = { 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF };
+	static_assert(MAX_TEMPORAL_SHADOW_SLOTS == 12, "Update the initializer of temporal_shadow_light_indices.");
 
 	bool lightmap_bicubic_filter = false;
 

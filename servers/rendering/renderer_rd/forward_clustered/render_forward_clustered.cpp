@@ -125,9 +125,12 @@ void RenderForwardClustered::RenderBufferDataForwardClustered::free_data() {
 		render_buffers->clear_context(RB_SCOPE_SSR);
 		render_buffers->clear_context(RB_SCOPE_SSCS);
 		render_buffers->clear_context(RB_SCOPE_TEMPORAL_SHADOWS);
+		render_buffers->clear_context(RB_SCOPE_TEMPORAL_SHADOWS_HALF);
 	}
-	if (temporal_shadows.resolve_uniform_buffer.is_valid()) {
-		RD::get_singleton()->free_rid(temporal_shadows.resolve_uniform_buffer);
+	for (RID &uniform_buffer : temporal_shadows.resolve_uniform_buffers) {
+		if (uniform_buffer.is_valid()) {
+			RD::get_singleton()->free_rid(uniform_buffer);
+		}
 	}
 	temporal_shadows = TemporalShadowsData();
 
@@ -1682,7 +1685,21 @@ bool RenderForwardClustered::_update_temporal_shadow_slots(RenderDataRD *p_rende
 	for (uint32_t s = 0; s < RenderDataRD::MAX_TEMPORAL_SHADOW_SLOTS; s++) {
 		prev_slot_lights[s] = ts.slot_lights[s];
 	}
-	RendererRD::TemporalShadows::assign_slots(candidates.ptr(), candidates.size(), ts.slot_lights, RenderDataRD::MAX_TEMPORAL_SHADOW_SLOTS);
+	// The lights that cover the most of the screen get the full resolution slots, and the next ones the
+	// half resolution slots. A light that moves to the other tier starts over, as the resolutions differ.
+	const uint32_t full_slot_count = RenderDataRD::MAX_TEMPORAL_SHADOW_FULL_RESOLUTION_SLOTS;
+	RendererRD::TemporalShadows::assign_slots(candidates.ptr(), candidates.size(), ts.slot_lights, full_slot_count);
+	LocalVector<RendererRD::TemporalShadows::SlotCandidate> half_candidates;
+	for (const RendererRD::TemporalShadows::SlotCandidate &candidate : candidates) {
+		bool has_full_slot = false;
+		for (uint32_t s = 0; s < full_slot_count; s++) {
+			has_full_slot = has_full_slot || ts.slot_lights[s] == candidate.light_instance;
+		}
+		if (!has_full_slot) {
+			half_candidates.push_back(candidate);
+		}
+	}
+	RendererRD::TemporalShadows::assign_slots(half_candidates.ptr(), half_candidates.size(), ts.slot_lights + full_slot_count, RenderDataRD::MAX_TEMPORAL_SHADOW_HALF_RESOLUTION_SLOTS);
 
 	ts.active = false;
 	for (uint32_t s = 0; s < RenderDataRD::MAX_TEMPORAL_SHADOW_SLOTS; s++) {
@@ -1722,9 +1739,10 @@ void RenderForwardClustered::_process_temporal_shadows(RenderDataRD *p_render_da
 	RendererRD::LightStorage *light_storage = RendererRD::LightStorage::get_singleton();
 	RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
 
-	RendererRD::TemporalShadows::Slot slots[RenderDataRD::MAX_TEMPORAL_SHADOW_SLOTS];
-	uint32_t slot_count = 0;
-	uint32_t used_capacity = 0;
+	using TemporalShadows = RendererRD::TemporalShadows;
+	TemporalShadows::Slot slots[TemporalShadows::TIER_MAX][TemporalShadows::MAX_SLOTS];
+	uint32_t slot_counts[TemporalShadows::TIER_MAX] = {};
+	uint32_t used_capacities[TemporalShadows::TIER_MAX] = {};
 	for (uint32_t s = 0; s < RenderDataRD::MAX_TEMPORAL_SHADOW_SLOTS; s++) {
 		const uint32_t light_index = p_render_data->temporal_shadow_light_indices[s];
 		// update_light_buffers() skips lights beyond the light limits.
@@ -1736,8 +1754,10 @@ void RenderForwardClustered::_process_temporal_shadows(RenderDataRD *p_render_da
 			continue;
 		}
 
-		RendererRD::TemporalShadows::Slot &slot = slots[slot_count++];
-		slot.index = s;
+		const TemporalShadows::Tier tier = s < RenderDataRD::MAX_TEMPORAL_SHADOW_FULL_RESOLUTION_SLOTS ? TemporalShadows::TIER_FULL_RESOLUTION : TemporalShadows::TIER_HALF_RESOLUTION;
+		const uint32_t tier_index = tier == TemporalShadows::TIER_FULL_RESOLUTION ? s : s - RenderDataRD::MAX_TEMPORAL_SHADOW_FULL_RESOLUTION_SLOTS;
+		TemporalShadows::Slot &slot = slots[tier][slot_counts[tier]++];
+		slot.index = tier_index;
 		slot.light_index = light_index;
 		slot.rect = ts.slot_rects[s];
 		slot.prev_rect = ts.slot_prev_rects[s];
@@ -1776,36 +1796,22 @@ void RenderForwardClustered::_process_temporal_shadows(RenderDataRD *p_render_da
 				slot.light_type = RendererRD::TemporalShadows::LIGHT_TYPE_AREA;
 				break;
 		}
-		used_capacity = s + 1;
+		used_capacities[tier] = tier_index + 1;
 		ts.slot_prev_rects[s] = slot.rect;
 	}
 
-	if (slot_count == 0) {
+	if (slot_counts[TemporalShadows::TIER_FULL_RESOLUTION] + slot_counts[TemporalShadows::TIER_HALF_RESOLUTION] == 0) {
 		return;
 	}
 
 	RENDER_TIMESTAMP("Temporal Shadows");
 	RD::get_singleton()->draw_command_begin_label("Temporal Shadows");
 
-	// Grow in steps, so a light appearing in another slot doesn't reallocate every time. Never shrink,
-	// as reallocating loses the history of every light.
-	ts.slot_capacity = MAX(ts.slot_capacity, used_capacity <= 1 ? 1u : (used_capacity <= 2 ? 2u : RenderDataRD::MAX_TEMPORAL_SHADOW_SLOTS));
-	if (temporal_shadows->ensure_buffers(rb, ts.slot_capacity)) {
-		for (uint32_t i = 0; i < slot_count; i++) {
-			slots[i].reset = true;
-		}
-	}
-
 	ts.history_index = 1 - ts.history_index;
 	ts.frame++;
 
-	if (ts.resolve_uniform_buffer.is_null()) {
-		ts.resolve_uniform_buffer = RD::get_singleton()->uniform_buffer_create(RendererRD::TemporalShadows::get_resolve_uniform_buffer_size());
-	}
-
-	RendererRD::TemporalShadows::ProcessParams params;
+	TemporalShadows::ProcessParams params;
 	params.scene_uniform_buffer = p_render_data->scene_data->get_uniform_buffer();
-	params.resolve_uniform_buffer = ts.resolve_uniform_buffer;
 	params.shadow_sampler = shadow_sampler;
 	params.shadow_atlas = light_storage->owns_shadow_atlas(p_render_data->shadow_atlas) ? light_storage->shadow_atlas_get_texture(p_render_data->shadow_atlas) : RID();
 	if (params.shadow_atlas.is_null()) {
@@ -1823,8 +1829,6 @@ void RenderForwardClustered::_process_temporal_shadows(RenderDataRD *p_render_da
 		params.normal_roughness[v] = p_normal_roughness_slices[v];
 	}
 	params.view_to_prev_view = p_render_data->scene_data->prev_cam_transform.affine_inverse() * p_render_data->scene_data->cam_transform;
-	params.slots = slots;
-	params.slot_count = slot_count;
 	params.history_index = ts.history_index;
 	// Wrapped to keep the per-frame noise offset in quick_hash() small, where floats are precise.
 	params.frame = ts.frame % 64;
@@ -1834,7 +1838,37 @@ void RenderForwardClustered::_process_temporal_shadows(RenderDataRD *p_render_da
 	params.directional_soft_shadow_samples = directional_soft_shadow_samples_get();
 	params.directional_penumbra_shadow_samples = directional_penumbra_shadow_samples_get();
 
-	temporal_shadows->process(rb, params);
+	for (int tier = 0; tier < TemporalShadows::TIER_MAX; tier++) {
+		const uint32_t slot_count = slot_counts[tier];
+		if (slot_count == 0) {
+			continue;
+		}
+
+		// Grow in steps, so a light appearing in another slot doesn't reallocate every time. Never shrink,
+		// as reallocating loses the history of every light.
+		const uint32_t used_capacity = used_capacities[tier];
+		const uint32_t max_capacity = tier == TemporalShadows::TIER_FULL_RESOLUTION ? RenderDataRD::MAX_TEMPORAL_SHADOW_FULL_RESOLUTION_SLOTS : RenderDataRD::MAX_TEMPORAL_SHADOW_HALF_RESOLUTION_SLOTS;
+		uint32_t capacity = 1;
+		while (capacity < used_capacity) {
+			capacity *= 2;
+		}
+		ts.slot_capacity[tier] = MIN(MAX(ts.slot_capacity[tier], capacity), max_capacity);
+		if (temporal_shadows->ensure_buffers(rb, TemporalShadows::Tier(tier), ts.slot_capacity[tier])) {
+			for (uint32_t i = 0; i < slot_count; i++) {
+				slots[tier][i].reset = true;
+			}
+		}
+
+		if (ts.resolve_uniform_buffers[tier].is_null()) {
+			ts.resolve_uniform_buffers[tier] = RD::get_singleton()->uniform_buffer_create(TemporalShadows::get_resolve_uniform_buffer_size());
+		}
+
+		params.tier = TemporalShadows::Tier(tier);
+		params.resolve_uniform_buffer = ts.resolve_uniform_buffers[tier];
+		params.slots = slots[tier];
+		params.slot_count = slot_count;
+		temporal_shadows->process(rb, params);
+	}
 
 	RD::get_singleton()->draw_command_end_label();
 }
@@ -4223,7 +4257,7 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 
 		RID history;
 		if (p_render_data && rb_data.is_valid() && rb_data->temporal_shadows.active) {
-			history = temporal_shadows->get_history_texture(rb, rb_data->temporal_shadows.history_index);
+			history = temporal_shadows->get_history_texture(rb, RendererRD::TemporalShadows::TIER_FULL_RESOLUTION, rb_data->temporal_shadows.history_index);
 		}
 
 		u.append_id(history.is_valid() ? history : texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_2D_ARRAY_WHITE));
@@ -4236,7 +4270,33 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 
 		RID linear_depth;
 		if (p_render_data && rb_data.is_valid() && rb_data->temporal_shadows.active) {
-			linear_depth = temporal_shadows->get_linear_depth_texture(rb, rb_data->temporal_shadows.history_index);
+			linear_depth = temporal_shadows->get_linear_depth_texture(rb, RendererRD::TemporalShadows::TIER_FULL_RESOLUTION, rb_data->temporal_shadows.history_index);
+		}
+
+		u.append_id(linear_depth.is_valid() ? linear_depth : texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_2D_ARRAY_BLACK));
+		uniforms.push_back(u);
+	}
+	{
+		RD::Uniform u;
+		u.binding = 41;
+		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
+
+		RID history;
+		if (p_render_data && rb_data.is_valid() && rb_data->temporal_shadows.active) {
+			history = temporal_shadows->get_history_texture(rb, RendererRD::TemporalShadows::TIER_HALF_RESOLUTION, rb_data->temporal_shadows.history_index);
+		}
+
+		u.append_id(history.is_valid() ? history : texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_2D_ARRAY_WHITE));
+		uniforms.push_back(u);
+	}
+	{
+		RD::Uniform u;
+		u.binding = 42;
+		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
+
+		RID linear_depth;
+		if (p_render_data && rb_data.is_valid() && rb_data->temporal_shadows.active) {
+			linear_depth = temporal_shadows->get_linear_depth_texture(rb, RendererRD::TemporalShadows::TIER_HALF_RESOLUTION, rb_data->temporal_shadows.history_index);
 		}
 
 		u.append_id(linear_depth.is_valid() ? linear_depth : texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_2D_ARRAY_BLACK));

@@ -35,15 +35,25 @@
 #include "servers/rendering/renderer_rd/storage_rd/render_scene_buffers_rd.h"
 
 #define RB_SCOPE_TEMPORAL_SHADOWS SNAME("rb_temporal_shadows")
+#define RB_SCOPE_TEMPORAL_SHADOWS_HALF SNAME("rb_temporal_shadows_half")
 
 namespace RendererRD {
 
-// Accumulates the soft shadows of up to MAX_SLOTS lights over frames to hide the noise of their filtering.
+// Accumulates the soft shadows of a few lights over frames to hide the noise of their filtering.
 // Each frame, the shadow of every slotted light is evaluated into a mask from the depth pre-pass, then
 // blended into that light's history, reprojected with the motion vectors.
+// The lights that cover the most of the screen are accumulated at full resolution, and the next ones
+// at half resolution, which costs about a quarter as much.
 class TemporalShadows {
 public:
-	static constexpr uint32_t MAX_SLOTS = RenderDataRD::MAX_TEMPORAL_SHADOW_SLOTS;
+	enum Tier {
+		TIER_FULL_RESOLUTION,
+		TIER_HALF_RESOLUTION,
+		TIER_MAX,
+	};
+
+	// The most slots one tier can have.
+	static constexpr uint32_t MAX_SLOTS = MAX(RenderDataRD::MAX_TEMPORAL_SHADOW_FULL_RESOLUTION_SLOTS, RenderDataRD::MAX_TEMPORAL_SHADOW_HALF_RESOLUTION_SLOTS);
 
 	enum LightType {
 		LIGHT_TYPE_DIRECTIONAL,
@@ -63,7 +73,7 @@ public:
 	static void assign_slots(const SlotCandidate *p_candidates, uint32_t p_candidate_count, RID *r_slots, uint32_t p_slot_count, float p_hysteresis = 1.5f);
 
 	struct Slot {
-		uint32_t index = 0; // Slot index, which selects the history layer.
+		uint32_t index = 0; // Slot index within its tier, which selects the history layer.
 		LightType light_type = LIGHT_TYPE_DIRECTIONAL;
 		uint32_t light_index = 0; // Index in the light buffer of this type.
 		Rect2i rect;
@@ -88,6 +98,7 @@ public:
 		RID normal_roughness[RendererSceneRender::MAX_RENDER_VIEWS]; // One per view.
 		Transform3D view_to_prev_view; // From the current to the previous camera space.
 
+		Tier tier = TIER_FULL_RESOLUTION;
 		const Slot *slots = nullptr;
 		uint32_t slot_count = 0;
 		uint32_t history_index = 0; // History written this frame, the other one is last frame's.
@@ -103,18 +114,22 @@ public:
 	TemporalShadows(uint32_t p_max_directional_lights);
 	~TemporalShadows();
 
-	// Allocates the buffers for p_slot_capacity slots. Returns true if they were (re)allocated, which
-	// leaves the history undefined.
-	bool ensure_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, uint32_t p_slot_capacity);
+	// Allocates the buffers of p_tier for p_slot_capacity slots. Returns true if they were (re)allocated,
+	// which leaves the history undefined.
+	bool ensure_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, Tier p_tier, uint32_t p_slot_capacity);
 	void process(Ref<RenderSceneBuffersRD> p_render_buffers, const ProcessParams &p_params);
 
 	static uint32_t get_resolve_uniform_buffer_size();
+	// The size of the buffers of p_tier for a screen of p_screen_size pixels, and the rect of them that
+	// covers p_screen_rect.
+	static Size2i get_tier_size(Tier p_tier, const Size2i &p_screen_size);
+	static Rect2i get_tier_rect(Tier p_tier, const Rect2i &p_screen_rect);
 
-	// The accumulated shadows written in the history with p_history_index, one layer per slot and view.
-	// Returns an invalid RID if the buffers aren't allocated.
-	RID get_history_texture(Ref<RenderSceneBuffersRD> p_render_buffers, uint32_t p_history_index) const;
-	// The linear depth the history with p_history_index was accumulated for, one layer per view.
-	RID get_linear_depth_texture(Ref<RenderSceneBuffersRD> p_render_buffers, uint32_t p_history_index) const;
+	// The accumulated shadows of p_tier written in the history with p_history_index, one layer per slot and
+	// view. Returns an invalid RID if the buffers aren't allocated.
+	RID get_history_texture(Ref<RenderSceneBuffersRD> p_render_buffers, Tier p_tier, uint32_t p_history_index) const;
+	// The linear depth the history of p_tier with p_history_index was accumulated for, one layer per view.
+	RID get_linear_depth_texture(Ref<RenderSceneBuffersRD> p_render_buffers, Tier p_tier, uint32_t p_history_index) const;
 
 private:
 	enum Mode {
@@ -130,6 +145,8 @@ private:
 		int32_t screen_size[2];
 		uint32_t view;
 		uint32_t layer;
+		uint32_t scale; // Screen pixels per texel of the tier's buffers, along each axis.
+		uint32_t pad[3];
 	};
 
 	struct MaskPushConstant {
