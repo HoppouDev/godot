@@ -1055,17 +1055,27 @@ layout(location = 2) out vec2 motion_vector;
 #define TEMPORAL_SHADOWS_USED
 
 // Reads the accumulated shadow of a light that has a temporal shadows slot, instead of evaluating
-// its noisy shadow. Returns false if the light has no slot, or temporal shadows are off for this pass.
-bool temporal_shadow_fetch(uint p_slot, out float r_shadow) {
+// its noisy shadow. Returns false if the light has no slot, temporal shadows are off for this pass,
+// or the accumulated shadow belongs to another surface.
+bool temporal_shadow_fetch(uint p_slot, vec3 p_vertex, out float r_shadow) {
 	if (p_slot == 0xFFFFFFFF || !bool(implementation_data.ss_effects_flags & SCREEN_SPACE_EFFECTS_FLAGS_USE_TEMPORAL_SHADOWS)) {
 		return false;
 	}
 #ifdef USE_MULTIVIEW
-	int layer = int(p_slot * 2u + uint(ViewIndex));
+	int view = int(ViewIndex);
+	int layer = int(p_slot * 2u) + view;
 #else
+	int view = 0;
 	int layer = int(p_slot);
 #endif
-	r_shadow = texelFetch(sampler2DArray(temporal_shadow_buffer, SAMPLER_NEAREST_CLAMP), ivec3(gl_FragCoord.xy, layer), 0).r;
+	ivec2 pos = ivec2(gl_FragCoord.xy);
+	// With MSAA, a pixel on an edge also shades the surface its resolved depth doesn't come from,
+	// and materials can write their own depth. The shadow was accumulated for the resolved depth only.
+	float depth = texelFetch(sampler2DArray(temporal_shadow_depth, SAMPLER_NEAREST_CLAMP), ivec3(pos, view), 0).r;
+	if (abs(depth + p_vertex.z) > 0.01 * depth) {
+		return false;
+	}
+	r_shadow = texelFetch(sampler2DArray(temporal_shadow_buffer, SAMPLER_NEAREST_CLAMP), ivec3(pos, layer), 0).r;
 	return true;
 }
 #endif // !SHADOWS_DISABLED
@@ -2446,7 +2456,7 @@ void fragment_shader(in SceneData scene_data) {
 				float shadow = 1.0;
 
 				if (directional_lights.data[i].shadow_opacity > 0.001) {
-					if (!temporal_shadow_fetch(directional_lights.data[i].temporal_shadow_slot, shadow)) {
+					if (!temporal_shadow_fetch(directional_lights.data[i].temporal_shadow_slot, vertex, shadow)) {
 						float blocker_distance;
 						shadow = light_process_directional_shadow(i, vertex, geo_normal, scene_data.taa_frame_count, blocker_distance);
 					}

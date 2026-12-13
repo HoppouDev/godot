@@ -495,6 +495,8 @@ layout(set = 1, binding = 37) uniform texture2DArray sscs_buffer;
 
 // Accumulated shadows of the lights with a temporal shadows slot, one layer per slot and view.
 layout(set = 1, binding = 39) uniform texture2DArray temporal_shadow_buffer;
+// Linear depth the accumulated shadows were evaluated at, one layer per view.
+layout(set = 1, binding = 40) uniform texture2DArray temporal_shadow_depth;
 
 #endif
 

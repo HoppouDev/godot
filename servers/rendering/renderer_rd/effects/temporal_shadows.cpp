@@ -168,6 +168,15 @@ bool TemporalShadows::ensure_buffers(Ref<RenderSceneBuffersRD> p_render_buffers,
 	return true;
 }
 
+RID TemporalShadows::get_linear_depth_texture(Ref<RenderSceneBuffersRD> p_render_buffers, uint32_t p_history_index) const {
+	ERR_FAIL_COND_V(p_render_buffers.is_null(), RID());
+	const StringName name = p_history_index ? RB_TEMPORAL_SHADOWS_DEPTH1 : RB_TEMPORAL_SHADOWS_DEPTH0;
+	if (!p_render_buffers->has_texture(RB_SCOPE_TEMPORAL_SHADOWS, name)) {
+		return RID();
+	}
+	return p_render_buffers->get_texture(RB_SCOPE_TEMPORAL_SHADOWS, name);
+}
+
 uint32_t TemporalShadows::get_resolve_uniform_buffer_size() {
 	return sizeof(ResolveUniformBuffer);
 }

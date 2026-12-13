@@ -113,6 +113,8 @@ public:
 	// The accumulated shadows written in the history with p_history_index, one layer per slot and view.
 	// Returns an invalid RID if the buffers aren't allocated.
 	RID get_history_texture(Ref<RenderSceneBuffersRD> p_render_buffers, uint32_t p_history_index) const;
+	// The linear depth the history with p_history_index was accumulated for, one layer per view.
+	RID get_linear_depth_texture(Ref<RenderSceneBuffersRD> p_render_buffers, uint32_t p_history_index) const;
 
 private:
 	enum Mode {

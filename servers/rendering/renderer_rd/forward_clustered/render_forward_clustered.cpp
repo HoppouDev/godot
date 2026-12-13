@@ -4217,6 +4217,19 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 		u.append_id(history.is_valid() ? history : texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_2D_ARRAY_WHITE));
 		uniforms.push_back(u);
 	}
+	{
+		RD::Uniform u;
+		u.binding = 40;
+		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
+
+		RID linear_depth;
+		if (p_render_data && rb_data.is_valid() && rb_data->temporal_shadows.active) {
+			linear_depth = temporal_shadows->get_linear_depth_texture(rb, rb_data->temporal_shadows.history_index);
+		}
+
+		u.append_id(linear_depth.is_valid() ? linear_depth : texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_2D_ARRAY_BLACK));
+		uniforms.push_back(u);
+	}
 #ifdef MODULE_TEXTURE_STREAMING_ENABLED
 	{
 		RD::Uniform u;
