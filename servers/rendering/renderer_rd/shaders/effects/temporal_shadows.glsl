@@ -51,11 +51,7 @@ layout(push_constant, std430) uniform Params {
 	uint light_type;
 	uint light_index;
 	uint frame;
-	uint use_directional_soft_shadows;
-	uint soft_shadow_samples;
-	uint penumbra_shadow_samples;
-	uint directional_soft_shadow_samples;
-	uint directional_penumbra_shadow_samples;
+	uint pad;
 #endif
 
 #ifdef MODE_RESOLVE
@@ -137,24 +133,31 @@ bool sc_use_light_soft_shadows() {
 	return true;
 }
 
+// Specialization constants, so the shadow loops can be unrolled like in the scene shaders.
+layout(constant_id = 0) const uint use_directional_soft_shadows = 0;
+layout(constant_id = 1) const uint soft_shadow_samples = 0;
+layout(constant_id = 2) const uint penumbra_shadow_samples = 0;
+layout(constant_id = 3) const uint directional_soft_shadow_samples = 0;
+layout(constant_id = 4) const uint directional_penumbra_shadow_samples = 0;
+
 bool sc_use_directional_soft_shadows() {
-	return params.use_directional_soft_shadows != 0;
+	return use_directional_soft_shadows != 0;
 }
 
 uint sc_soft_shadow_samples() {
-	return params.soft_shadow_samples;
+	return soft_shadow_samples;
 }
 
 uint sc_penumbra_shadow_samples() {
-	return params.penumbra_shadow_samples;
+	return penumbra_shadow_samples;
 }
 
 uint sc_directional_soft_shadow_samples() {
-	return params.directional_soft_shadow_samples;
+	return directional_soft_shadow_samples;
 }
 
 uint sc_directional_penumbra_shadow_samples() {
-	return params.directional_penumbra_shadow_samples;
+	return directional_penumbra_shadow_samples;
 }
 
 vec2 shadow_noise_pos;
@@ -273,6 +276,9 @@ resolve_data;
 
 shared vec4 tile_normal_depth[TILE_SIZE * TILE_SIZE];
 shared vec2 tile_shadow[TILE_SIZE * TILE_SIZE]; // Shadow and blocker distance.
+// Range of the shadow over the tile, as the bits of non-negative floats, which sort like the floats.
+shared uint tile_shadow_min;
+shared uint tile_shadow_max;
 
 // The per-view previous projections are built from the current ones (see RenderSceneDataRD::update_ubo()),
 // so without multiview use the main previous projection, like the motion vectors do.
@@ -351,28 +357,68 @@ bool get_shadow_prev_uv(vec3 p_vertex, vec3 p_normal, float p_blocker_distance, 
 	return true;
 }
 
-void load_tile() {
-	ivec2 tile_origin = params.rect_offset + ivec2(gl_WorkGroupID.xy) * GROUP_SIZE - TILE_BORDER;
-	ivec2 rect_end = params.rect_offset + params.rect_size;
+ivec2 get_tile_pos(uint p_index) {
+	return params.rect_offset + ivec2(gl_WorkGroupID.xy) * GROUP_SIZE - TILE_BORDER + ivec2(p_index % TILE_SIZE, p_index / TILE_SIZE);
+}
 
+// The mask is only valid inside the light's rect.
+bool is_in_rect(ivec2 p_pos) {
+	return all(greaterThanEqual(p_pos, params.rect_offset)) && all(lessThan(p_pos, params.rect_offset + params.rect_size));
+}
+
+void load_tile_shadow() {
+	uint shadow_min = 0xFFFFFFFF;
+	uint shadow_max = 0;
 	for (uint i = gl_LocalInvocationIndex; i < TILE_SIZE * TILE_SIZE; i += GROUP_SIZE * GROUP_SIZE) {
-		ivec2 pos = tile_origin + ivec2(i % TILE_SIZE, i / TILE_SIZE);
-		// The mask is only valid inside the light's rect. A depth of 0 excludes a texel from the filter.
-		if (any(lessThan(pos, params.rect_offset)) || any(greaterThanEqual(pos, rect_end))) {
-			tile_normal_depth[i] = vec4(0.0);
+		ivec2 pos = get_tile_pos(i);
+		if (!is_in_rect(pos)) {
 			tile_shadow[i] = vec2(1.0, 0.0);
 			continue;
 		}
+		vec2 shadow = texelFetch(sampler2DArray(mask_texture, nearest_sampler), ivec3(pos, params.view), 0).rg;
+		tile_shadow[i] = shadow;
+		shadow_min = min(shadow_min, floatBitsToUint(shadow.x));
+		shadow_max = max(shadow_max, floatBitsToUint(shadow.x));
+	}
+	atomicMin(tile_shadow_min, shadow_min);
+	atomicMax(tile_shadow_max, shadow_max);
+}
 
+void load_tile_normal_depth() {
+	for (uint i = gl_LocalInvocationIndex; i < TILE_SIZE * TILE_SIZE; i += GROUP_SIZE * GROUP_SIZE) {
+		ivec2 pos = get_tile_pos(i);
+		// A depth of 0 excludes a texel from the filter.
+		if (!is_in_rect(pos)) {
+			tile_normal_depth[i] = vec4(0.0);
+			continue;
+		}
 		vec3 normal = texelFetch(sampler2D(normal_roughness_buffer, nearest_sampler), pos, 0).xyz * 2.0 - 1.0;
 		float linear_depth = texelFetch(sampler2DArray(linear_depth_texture, nearest_sampler), ivec3(pos, params.view), 0).r;
 		tile_normal_depth[i] = vec4(normalize(normal), linear_depth);
-		tile_shadow[i] = texelFetch(sampler2DArray(mask_texture, nearest_sampler), ivec3(pos, params.view), 0).rg;
 	}
 }
 
 void main() {
-	load_tile();
+	if (gl_LocalInvocationIndex == 0) {
+		tile_shadow_min = 0xFFFFFFFF;
+		tile_shadow_max = 0;
+	}
+	barrier();
+	load_tile_shadow();
+	barrier();
+
+	// Most tiles are fully lit or fully shadowed. There the filter below would return the same value
+	// for every pixel, and the history wouldn't change it, so skip the rest. The condition is the same
+	// for the whole group, so the barrier after it is still reached by all invocations or none.
+	if (uintBitsToFloat(tile_shadow_max) - uintBitsToFloat(tile_shadow_min) < 0.001) {
+		if (all(lessThan(gl_GlobalInvocationID.xy, uvec2(params.rect_size)))) {
+			ivec2 pos = params.rect_offset + ivec2(gl_GlobalInvocationID.xy);
+			imageStore(history_image, ivec3(pos, params.layer), vec4(uintBitsToFloat(tile_shadow_max), MAX_HISTORY_LENGTH, 0.0, 0.0));
+		}
+		return;
+	}
+
+	load_tile_normal_depth();
 	barrier();
 
 	if (any(greaterThanEqual(gl_GlobalInvocationID.xy, uvec2(params.rect_size)))) {
@@ -400,6 +446,8 @@ void main() {
 	// Largest depth step to a direct neighbor on the same surface. Surfaces seen at grazing angles change
 	// depth quickly from pixel to pixel, so the history taps can't match the expected depth closely there.
 	float depth_slope = 0.0;
+	float shadow_min = 1.0;
+	float shadow_max = 0.0;
 	for (int y = -TILE_BORDER; y <= TILE_BORDER; y++) {
 		for (int x = -TILE_BORDER; x <= TILE_BORDER; x++) {
 			uint i = uint(int(center) + y * TILE_SIZE + x);
@@ -412,6 +460,8 @@ void main() {
 				weight_sum += 1.0;
 				moment1 += s.x;
 				moment2 += s.x * s.x;
+				shadow_min = min(shadow_min, s.x);
+				shadow_max = max(shadow_max, s.x);
 				blocker_distance = max(blocker_distance, s.y);
 			}
 		}
@@ -419,6 +469,13 @@ void main() {
 	// The center always passes its own test, so weight_sum is at least 1.
 	float mean = moment1 / weight_sum;
 	float deviation = sqrt(max(moment2 / weight_sum - mean * mean, 0.0));
+
+	// Where the neighbors all agree, which is the case for most fully lit and fully shadowed pixels, the
+	// clamp below leaves nothing of the history, so skip reading it.
+	if (shadow_max - shadow_min < 0.001) {
+		imageStore(history_image, out_pos, vec4(mean, MAX_HISTORY_LENGTH, 0.0, 0.0));
+		return;
+	}
 
 	// Godot's motion vectors point from the current to the previous position, in UV units.
 	vec2 velocity = texelFetch(sampler2D(velocity_buffer, nearest_sampler), pos, 0).xy;

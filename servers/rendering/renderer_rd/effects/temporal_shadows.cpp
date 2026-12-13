@@ -135,9 +135,32 @@ void TemporalShadows::_ensure_shader() {
 	shader.initialize(modes, defines);
 	shader_version = shader.version_create();
 
-	for (int i = 0; i < MODE_MAX; i++) {
-		pipelines[i] = RD::get_singleton()->compute_pipeline_create(shader.version_get_shader(shader_version, i));
+	// The mask pipeline depends on the shadow filter quality, see _update_mask_pipeline().
+	pipelines[MODE_DEPTH] = RD::get_singleton()->compute_pipeline_create(shader.version_get_shader(shader_version, MODE_DEPTH));
+	pipelines[MODE_RESOLVE] = RD::get_singleton()->compute_pipeline_create(shader.version_get_shader(shader_version, MODE_RESOLVE));
+}
+
+void TemporalShadows::_update_mask_pipeline(const ProcessParams &p_params) {
+	// Like the scene shaders, the sample counts are specialization constants: with them the shadow
+	// loops are unrolled, which halves the cost of the mask.
+	Vector<RD::PipelineSpecializationConstant> specialization;
+	const uint32_t values[] = { p_params.use_directional_soft_shadows, p_params.soft_shadow_samples, p_params.penumbra_shadow_samples, p_params.directional_soft_shadow_samples, p_params.directional_penumbra_shadow_samples };
+	for (uint32_t i = 0; i < std_size(values); i++) {
+		RD::PipelineSpecializationConstant sc;
+		sc.type = RD::PIPELINE_SPECIALIZATION_CONSTANT_TYPE_INT;
+		sc.constant_id = i;
+		sc.int_value = values[i];
+		specialization.push_back(sc);
 	}
+
+	if (pipelines[MODE_MASK].is_valid() && specialization == mask_specialization) {
+		return;
+	}
+	if (pipelines[MODE_MASK].is_valid()) {
+		RD::get_singleton()->free_rid(pipelines[MODE_MASK]);
+	}
+	pipelines[MODE_MASK] = RD::get_singleton()->compute_pipeline_create(shader.version_get_shader(shader_version, MODE_MASK), specialization);
+	mask_specialization = specialization;
 }
 
 bool TemporalShadows::ensure_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, uint32_t p_slot_capacity) {
@@ -209,6 +232,7 @@ void TemporalShadows::process(Ref<RenderSceneBuffersRD> p_render_buffers, const 
 	RD *rd = RD::get_singleton();
 
 	_ensure_shader();
+	_update_mask_pipeline(p_params);
 
 	const Size2i size = p_render_buffers->get_internal_size();
 	const uint32_t view_count = p_render_buffers->get_view_count();
@@ -288,11 +312,6 @@ void TemporalShadows::process(Ref<RenderSceneBuffersRD> p_render_buffers, const 
 				push_constant.light_type = slot.light_type;
 				push_constant.light_index = slot.light_index;
 				push_constant.frame = p_params.frame;
-				push_constant.use_directional_soft_shadows = p_params.use_directional_soft_shadows;
-				push_constant.soft_shadow_samples = p_params.soft_shadow_samples;
-				push_constant.penumbra_shadow_samples = p_params.penumbra_shadow_samples;
-				push_constant.directional_soft_shadow_samples = p_params.directional_soft_shadow_samples;
-				push_constant.directional_penumbra_shadow_samples = p_params.directional_penumbra_shadow_samples;
 
 				RD::Uniform u_shadow_sampler(RD::UNIFORM_TYPE_SAMPLER, 3, p_params.shadow_sampler);
 				RD::Uniform u_linear_sampler(RD::UNIFORM_TYPE_SAMPLER, 4, linear_sampler_rd);

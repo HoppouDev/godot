@@ -137,11 +137,7 @@ private:
 		uint32_t light_type;
 		uint32_t light_index;
 		uint32_t frame;
-		uint32_t use_directional_soft_shadows;
-		uint32_t soft_shadow_samples;
-		uint32_t penumbra_shadow_samples;
-		uint32_t directional_soft_shadow_samples;
-		uint32_t directional_penumbra_shadow_samples;
+		uint32_t pad;
 	};
 
 	struct ResolvePushConstant {
@@ -169,9 +165,12 @@ private:
 	TemporalShadowsShaderRD shader;
 	RID shader_version;
 	RID pipelines[MODE_MAX];
+	// The shadow filter quality the mask pipeline was created for.
+	Vector<RD::PipelineSpecializationConstant> mask_specialization;
 
 	// Compiles the shaders the first time they're needed, so projects that don't use temporal shadows don't pay for it.
 	void _ensure_shader();
+	void _update_mask_pipeline(const ProcessParams &p_params);
 };
 
 } // namespace RendererRD
