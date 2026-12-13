@@ -1058,6 +1058,7 @@ layout(location = 2) out vec2 motion_vector;
 // its noisy shadow. Returns false if the light has no slot, temporal shadows are off for this pass,
 // or the accumulated shadow belongs to another surface.
 bool temporal_shadow_fetch(uint p_slot, vec3 p_vertex, out float r_shadow) {
+	r_shadow = 1.0;
 	if (p_slot == 0xFFFFFFFF || !bool(implementation_data.ss_effects_flags & SCREEN_SPACE_EFFECTS_FLAGS_USE_TEMPORAL_SHADOWS)) {
 		return false;
 	}

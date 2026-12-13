@@ -149,7 +149,8 @@ private:
 		int32_t prev_rect[4];
 		uint32_t flags;
 		uint32_t slot;
-		uint32_t pad[2];
+		uint32_t multiview;
+		uint32_t pad;
 	};
 
 	struct ResolveUniformBuffer {
@@ -164,9 +165,13 @@ private:
 		RESOLVE_FLAG_LIGHT_MOVED = 1 << 1,
 	};
 
+	uint32_t max_directional_lights = 0;
 	TemporalShadowsShaderRD shader;
 	RID shader_version;
 	RID pipelines[MODE_MAX];
+
+	// Compiles the shaders the first time they're needed, so projects that don't use temporal shadows don't pay for it.
+	void _ensure_shader();
 };
 
 } // namespace RendererRD

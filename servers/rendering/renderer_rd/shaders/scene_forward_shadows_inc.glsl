@@ -121,6 +121,11 @@ half sample_directional_soft_shadow(texture2D shadow, vec3 pssm_coord, vec2 tex_
 	//find blocker
 	float blocker_count = 0.0;
 	float blocker_average = 0.0;
+#ifdef SHADOW_BLOCKER_DISTANCE_USED
+	// The search also finds the receiver's own surface next to it, so the blocker that casts the shadow
+	// is the one nearest to the light, not the average.
+	float blocker_nearest = 0.0;
+#endif
 	r_blocker_depth = 0.0;
 
 	mat2 disk_rotation;
@@ -137,6 +142,9 @@ half sample_directional_soft_shadow(texture2D shadow, vec3 pssm_coord, vec2 tex_
 		float d = textureLod(sampler2D(shadow, SAMPLER_LINEAR_CLAMP), suv, 0.0).r;
 		if (d > pssm_coord.z) {
 			blocker_average += d;
+#ifdef SHADOW_BLOCKER_DISTANCE_USED
+			blocker_nearest = max(blocker_nearest, d);
+#endif
 			blocker_count += 1.0;
 		}
 	}
@@ -144,7 +152,9 @@ half sample_directional_soft_shadow(texture2D shadow, vec3 pssm_coord, vec2 tex_
 	if (blocker_count > 0.0) {
 		//blockers found, do soft shadow
 		blocker_average /= blocker_count;
-		r_blocker_depth = blocker_average;
+#ifdef SHADOW_BLOCKER_DISTANCE_USED
+		r_blocker_depth = blocker_nearest;
+#endif
 		float penumbra = (-pssm_coord.z + blocker_average) / (1.0 - blocker_average);
 		tex_scale *= penumbra;
 
@@ -192,6 +202,11 @@ half light_process_omni_shadow(uint idx, vec3 vertex, hvec3 normal, float taa_fr
 
 		float blocker_count = 0.0;
 		float blocker_average = 0.0;
+#ifdef SHADOW_BLOCKER_DISTANCE_USED
+		// The search also finds the receiver's own surface next to it, so the blocker that casts the shadow
+		// is the one nearest to the light, not the average.
+		float blocker_nearest = 0.0;
+#endif
 
 		mat2 disk_rotation;
 		{
@@ -233,6 +248,9 @@ half light_process_omni_shadow(uint idx, vec3 vertex, hvec3 normal, float taa_fr
 			float d = textureLod(sampler2D(shadow_atlas, SAMPLER_LINEAR_CLAMP), pos.xy, 0.0).r;
 			if (d > z_norm) {
 				blocker_average += d;
+#ifdef SHADOW_BLOCKER_DISTANCE_USED
+				blocker_nearest = max(blocker_nearest, d);
+#endif
 				blocker_count += 1.0;
 			}
 		}
@@ -240,7 +258,9 @@ half light_process_omni_shadow(uint idx, vec3 vertex, hvec3 normal, float taa_fr
 		if (blocker_count > 0.0) {
 			//blockers found, do soft shadow
 			blocker_average /= blocker_count;
-			r_blocker_distance = max(shadow_len - (1.0 - blocker_average) / omni_lights.data[idx].inv_radius, 0.0);
+#ifdef SHADOW_BLOCKER_DISTANCE_USED
+			r_blocker_distance = max(shadow_len - (1.0 - blocker_nearest) / omni_lights.data[idx].inv_radius, 0.0);
+#endif
 			float penumbra = (-z_norm + blocker_average) / (1.0 - blocker_average);
 			tangent *= penumbra;
 			bitangent *= penumbra;
@@ -327,6 +347,11 @@ half light_process_spot_shadow(uint idx, vec3 vertex, hvec3 normal, vec3 light_r
 
 		float blocker_count = 0.0;
 		float blocker_average = 0.0;
+#ifdef SHADOW_BLOCKER_DISTANCE_USED
+		// The search also finds the receiver's own surface next to it, so the blocker that casts the shadow
+		// is the one nearest to the light, not the average.
+		float blocker_nearest = 0.0;
+#endif
 
 		mat2 disk_rotation;
 		{
@@ -346,6 +371,9 @@ half light_process_spot_shadow(uint idx, vec3 vertex, hvec3 normal, vec3 light_r
 			float d = textureLod(sampler2D(shadow_atlas, SAMPLER_LINEAR_CLAMP), suv, 0.0).r;
 			if (d > splane.z) {
 				blocker_average += d;
+#ifdef SHADOW_BLOCKER_DISTANCE_USED
+				blocker_nearest = max(blocker_nearest, d);
+#endif
 				blocker_count += 1.0;
 			}
 		}
@@ -355,7 +383,7 @@ half light_process_spot_shadow(uint idx, vec3 vertex, hvec3 normal, vec3 light_r
 			blocker_average /= blocker_count;
 #ifdef SHADOW_BLOCKER_DISTANCE_USED
 			// The shadow map is a perspective projection, so unproject the blocker instead of linearizing its depth.
-			vec4 blocker = inverse(spot_lights.data[idx].shadow_matrix) * vec4(splane.xy, blocker_average, 1.0);
+			vec4 blocker = inverse(spot_lights.data[idx].shadow_matrix) * vec4(splane.xy, blocker_nearest, 1.0);
 			r_blocker_distance = distance(vertex, blocker.xyz / blocker.w);
 #endif
 			float penumbra = (-z_norm + blocker_average) / (1.0 - blocker_average);
@@ -419,6 +447,11 @@ half light_process_area_shadow(uint idx, vec3 vertex, hvec3 normal, float taa_fr
 
 		float blocker_count = 0.0;
 		float blocker_average = 0.0;
+#ifdef SHADOW_BLOCKER_DISTANCE_USED
+		// The search also finds the receiver's own surface next to it, so the blocker that casts the shadow
+		// is the one nearest to the light, not the average.
+		float blocker_nearest = 0.0;
+#endif
 
 		mat2 disk_rotation;
 		{
@@ -456,6 +489,9 @@ half light_process_area_shadow(uint idx, vec3 vertex, hvec3 normal, float taa_fr
 			float d = textureLod(sampler2D(shadow_atlas, SAMPLER_LINEAR_CLAMP), pos.xy, 0.0).r;
 			if (d > z_norm) {
 				blocker_average += d;
+#ifdef SHADOW_BLOCKER_DISTANCE_USED
+				blocker_nearest = max(blocker_nearest, d);
+#endif
 				blocker_count += 1.0;
 			}
 		}
@@ -463,7 +499,9 @@ half light_process_area_shadow(uint idx, vec3 vertex, hvec3 normal, float taa_fr
 		if (blocker_count > 0.0) {
 			//blockers found, do soft shadow
 			blocker_average /= blocker_count;
-			r_blocker_distance = max(shadow_len - (1.0 - blocker_average) / inv_center_range, 0.0);
+#ifdef SHADOW_BLOCKER_DISTANCE_USED
+			r_blocker_distance = max(shadow_len - (1.0 - blocker_nearest) / inv_center_range, 0.0);
+#endif
 			float penumbra = (-z_norm + blocker_average) / (1.0 - blocker_average);
 			tangent *= penumbra;
 			bitangent *= penumbra;

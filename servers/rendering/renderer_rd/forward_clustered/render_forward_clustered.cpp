@@ -1624,10 +1624,18 @@ bool RenderForwardClustered::_update_temporal_shadow_slots(RenderDataRD *p_rende
 
 	LocalVector<RendererRD::TemporalShadows::SlotCandidate> candidates;
 	LocalVector<Rect2i> candidate_rects;
+	uint32_t directional_index = 0;
 	for (uint32_t i = 0; i < p_render_data->lights->size(); i++) {
 		const RID light_instance = (*p_render_data->lights)[i];
 		const RID light = light_storage->light_instance_get_base_light(light_instance);
 		const RSE::LightType type = light_storage->light_get_type(light);
+		if (type == RSE::LIGHT_DIRECTIONAL) {
+			// Mirror the order in which update_light_buffers() stores directional lights. The scene shaders
+			// only shade the first MAX_DIRECTIONAL_LIGHTS of them.
+			if (light_storage->light_directional_get_sky_mode(light) == RSE::LIGHT_DIRECTIONAL_SKY_MODE_SKY_ONLY || directional_index++ >= MAX_DIRECTIONAL_LIGHTS) {
+				continue;
+			}
+		}
 		if (!light_storage->light_has_shadow(light) || light_storage->light_get_param(light, RSE::LIGHT_PARAM_SHADOW_OPACITY) <= 0.001) {
 			continue;
 		}
@@ -1643,9 +1651,6 @@ bool RenderForwardClustered::_update_temporal_shadow_slots(RenderDataRD *p_rende
 		Rect2i rect = Rect2i(Point2i(), screen_size);
 		float score;
 		if (directional) {
-			if (light_storage->light_directional_get_sky_mode(light) == RSE::LIGHT_DIRECTIONAL_SKY_MODE_SKY_ONLY) {
-				continue;
-			}
 			// Positional lights are preferred, so a directional light ranks like a positional light covering half the screen.
 			score = 0.5;
 		} else {

@@ -108,7 +108,21 @@ void TemporalShadows::assign_slots(const SlotCandidate *p_candidates, uint32_t p
 }
 
 TemporalShadows::TemporalShadows(uint32_t p_max_directional_lights) {
-	String defines = "\n#define MAX_DIRECTIONAL_LIGHT_DATA_STRUCTS " + itos(p_max_directional_lights) + "\n";
+	max_directional_lights = p_max_directional_lights;
+}
+
+TemporalShadows::~TemporalShadows() {
+	if (shader_version.is_valid()) {
+		shader.version_free(shader_version);
+	}
+}
+
+void TemporalShadows::_ensure_shader() {
+	if (shader_version.is_valid()) {
+		return;
+	}
+
+	String defines = "\n#define MAX_DIRECTIONAL_LIGHT_DATA_STRUCTS " + itos(max_directional_lights) + "\n";
 #ifdef REAL_T_IS_DOUBLE
 	// The scene data layout must match the one the scene shaders use.
 	defines += "\n#define USE_DOUBLE_PRECISION\n";
@@ -124,10 +138,6 @@ TemporalShadows::TemporalShadows(uint32_t p_max_directional_lights) {
 	for (int i = 0; i < MODE_MAX; i++) {
 		pipelines[i] = RD::get_singleton()->compute_pipeline_create(shader.version_get_shader(shader_version, i));
 	}
-}
-
-TemporalShadows::~TemporalShadows() {
-	shader.version_free(shader_version);
 }
 
 bool TemporalShadows::ensure_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, uint32_t p_slot_capacity) {
@@ -197,6 +207,8 @@ void TemporalShadows::process(Ref<RenderSceneBuffersRD> p_render_buffers, const 
 	MaterialStorage *material_storage = MaterialStorage::get_singleton();
 	ERR_FAIL_NULL(material_storage);
 	RD *rd = RD::get_singleton();
+
+	_ensure_shader();
 
 	const Size2i size = p_render_buffers->get_internal_size();
 	const uint32_t view_count = p_render_buffers->get_view_count();
@@ -308,6 +320,7 @@ void TemporalShadows::process(Ref<RenderSceneBuffersRD> p_render_buffers, const 
 				push_constant.prev_rect[2] = slot.prev_rect.size.width;
 				push_constant.prev_rect[3] = slot.prev_rect.size.height;
 				push_constant.slot = slot.index;
+				push_constant.multiview = view_count > 1;
 				push_constant.flags = slot.reset ? RESOLVE_FLAG_RESET : 0;
 				if (!slot.reset && !slot.light_position.is_equal_approx(slot.prev_light_position)) {
 					push_constant.flags |= RESOLVE_FLAG_LIGHT_MOVED;

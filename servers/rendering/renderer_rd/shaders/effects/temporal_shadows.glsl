@@ -62,7 +62,8 @@ layout(push_constant, std430) uniform Params {
 	ivec4 prev_rect; // Offset and size of the rect the history was written to last frame.
 	uint flags;
 	uint slot;
-	uint pad[2];
+	uint multiview;
+	uint pad;
 #endif
 }
 params;
@@ -273,6 +274,16 @@ resolve_data;
 shared vec4 tile_normal_depth[TILE_SIZE * TILE_SIZE];
 shared vec2 tile_shadow[TILE_SIZE * TILE_SIZE]; // Shadow and blocker distance.
 
+// The per-view previous projections are built from the current ones (see RenderSceneDataRD::update_ubo()),
+// so without multiview use the main previous projection, like the motion vectors do.
+mat4 get_prev_projection() {
+	return params.multiview != 0 ? scene_data_block.prev_data.projection_matrix_view[params.view] : scene_data_block.prev_data.projection_matrix;
+}
+
+mat4 get_prev_inv_projection() {
+	return params.multiview != 0 ? scene_data_block.prev_data.inv_projection_matrix_view[params.view] : scene_data_block.prev_data.inv_projection_matrix;
+}
+
 vec3 project(mat4 p_projection, vec3 p_view_pos) {
 	vec4 clip = p_projection * vec4(p_view_pos, 1.0);
 	return vec3(clip.xy / clip.w * 0.5 + 0.5, clip.z / clip.w);
@@ -286,8 +297,9 @@ vec3 unproject(mat4 p_inv_projection, vec3 p_screen_pos) {
 // A static receiver doesn't move, but the shadow on it does when its caster or the light moves.
 // Finds where the shadow at p_vertex was last frame: the caster point is moved back by its own
 // motion vector (if it's visible on screen), and the light ray through it is intersected with
-// the receiver's plane. Returns false if neither the caster nor the light moved.
-bool get_shadow_prev_uv(vec3 p_vertex, vec3 p_normal, float p_blocker_distance, out vec2 r_prev_uv, out vec3 r_prev_vertex) {
+// the receiver's plane. Returns false, leaving r_prev_uv and r_prev_vertex unchanged, if neither the caster
+// nor the light moved.
+bool get_shadow_prev_uv(vec3 p_vertex, vec3 p_normal, float p_blocker_distance, inout vec2 r_prev_uv, inout vec3 r_prev_vertex) {
 	vec4 light = resolve_data.light_position[params.slot];
 	vec4 prev_light = resolve_data.prev_light_position[params.slot];
 	bool directional = light.w == 0.0;
@@ -308,11 +320,11 @@ bool get_shadow_prev_uv(vec3 p_vertex, vec3 p_normal, float p_blocker_distance, 
 			vec2 velocity = texelFetch(sampler2D(velocity_buffer, nearest_sampler), blocker_pos, 0).xy;
 			// Where the blocker would be last frame if only the camera had moved, and where it really was.
 			vec3 prev_view_blocker = (resolve_data.view_to_prev_view * vec4(blocker, 1.0)).xyz;
-			vec3 static_screen = project(scene_data_block.prev_data.projection_matrix_view[params.view], prev_view_blocker);
+			vec3 static_screen = project(get_prev_projection(), prev_view_blocker);
 			vec2 object_motion = blocker_screen.xy + velocity - static_screen.xy;
 			if (length(object_motion * vec2(params.screen_size)) > 0.25) {
 				// Motion vectors don't tell the motion along the view direction, so keep the depth.
-				vec3 prev_view_moved = unproject(scene_data_block.prev_data.inv_projection_matrix_view[params.view], vec3(static_screen.xy + object_motion, static_screen.z));
+				vec3 prev_view_moved = unproject(get_prev_inv_projection(), vec3(static_screen.xy + object_motion, static_screen.z));
 				prev_blocker = (resolve_data.prev_view_to_view * vec4(prev_view_moved, 1.0)).xyz;
 				moved = true;
 			}
@@ -335,7 +347,7 @@ bool get_shadow_prev_uv(vec3 p_vertex, vec3 p_normal, float p_blocker_distance, 
 
 	r_prev_vertex = prev_blocker + ray * t;
 	vec3 prev_view_pos = (resolve_data.view_to_prev_view * vec4(r_prev_vertex, 1.0)).xyz;
-	r_prev_uv = project(scene_data_block.prev_data.projection_matrix_view[params.view], prev_view_pos).xy;
+	r_prev_uv = project(get_prev_projection(), prev_view_pos).xy;
 	return true;
 }
 
@@ -382,21 +394,25 @@ void main() {
 	float weight_sum = 0.0;
 	float moment1 = 0.0;
 	float moment2 = 0.0;
-	float blocker_sum = 0.0;
-	float blocker_count = 0.0;
+	// Pixels next to the shadow's edge only see the receiver's own surface, so use the largest blocker
+	// distance around the pixel rather than the average.
+	float blocker_distance = 0.0;
+	// Largest depth step to a direct neighbor on the same surface. Surfaces seen at grazing angles change
+	// depth quickly from pixel to pixel, so the history taps can't match the expected depth closely there.
+	float depth_slope = 0.0;
 	for (int y = -TILE_BORDER; y <= TILE_BORDER; y++) {
 		for (int x = -TILE_BORDER; x <= TILE_BORDER; x++) {
 			uint i = uint(int(center) + y * TILE_SIZE + x);
 			vec4 normal_depth = tile_normal_depth[i];
 			if (normal_depth.w > 0.0 && abs(normal_depth.w - center_depth) < 0.05 * center_depth && dot(normal_depth.xyz, center_normal_depth.xyz) > 0.8) {
 				vec2 s = tile_shadow[i];
+				if (abs(x) + abs(y) == 1) {
+					depth_slope = max(depth_slope, abs(normal_depth.w - center_depth));
+				}
 				weight_sum += 1.0;
 				moment1 += s.x;
 				moment2 += s.x * s.x;
-				if (s.y > 0.0) {
-					blocker_sum += s.y;
-					blocker_count += 1.0;
-				}
+				blocker_distance = max(blocker_distance, s.y);
 			}
 		}
 	}
@@ -419,9 +435,7 @@ void main() {
 	if (!dynamic_receiver) {
 		vec3 vertex = reconstruct_view_pos(pos, read_depth(pos));
 		vec3 prev_vertex = vertex;
-		// Use the blocker distance averaged over the neighborhood, which is less noisy.
-		if (blocker_count > 0.0 || bool(params.flags & FLAG_LIGHT_MOVED)) {
-			float blocker_distance = blocker_count > 0.0 ? blocker_sum / blocker_count : 0.0;
+		if (blocker_distance > 0.0 || bool(params.flags & FLAG_LIGHT_MOVED)) {
 			shadow_moved = get_shadow_prev_uv(vertex, center_normal_depth.xyz, blocker_distance, prev_uv, prev_vertex);
 		}
 		expected_prev_depth = -(resolve_data.view_to_prev_view * vec4(prev_vertex, 1.0)).z;
@@ -443,7 +457,7 @@ void main() {
 				continue;
 			}
 			float prev_depth = texelFetch(sampler2DArray(prev_linear_depth_texture, nearest_sampler), ivec3(tap, params.view), 0).r;
-			if (abs(prev_depth - expected_prev_depth) > depth_tolerance * expected_prev_depth) {
+			if (abs(prev_depth - expected_prev_depth) > depth_tolerance * expected_prev_depth + depth_slope) {
 				continue;
 			}
 			vec2 bilinear = mix(1.0 - f, f, vec2(ivec2(i & 1, i >> 1)));
