@@ -355,7 +355,8 @@ void light_process_omni(uint idx, vec3 vertex, hvec3 eye_vec, hvec3 normal, vec3
 		} else
 #endif
 		{
-			shadow = light_process_omni_shadow(idx, vertex, normal, taa_frame_count);
+			float blocker_distance;
+			shadow = light_process_omni_shadow(idx, vertex, normal, taa_frame_count, blocker_distance);
 		}
 	}
 #endif
@@ -549,7 +550,8 @@ void light_process_spot(uint idx, vec3 vertex, hvec3 eye_vec, hvec3 normal, vec3
 		} else
 #endif
 		{
-			shadow = light_process_spot_shadow(idx, vertex, normal, light_rel_vec, light_length, light_rel_vec_norm, taa_frame_count);
+			float blocker_distance;
+			shadow = light_process_spot_shadow(idx, vertex, normal, light_rel_vec, light_length, light_rel_vec_norm, taa_frame_count, blocker_distance);
 		}
 	}
 #endif // SHADOWS_DISABLED
@@ -687,7 +689,8 @@ void light_process_area(uint idx, vec3 vertex, hvec3 eye_vec, hvec3 normal, vec3
 		} else
 #endif
 		{
-			shadow = light_process_area_shadow(idx, vertex, normal, taa_frame_count);
+			float blocker_distance;
+			shadow = light_process_area_shadow(idx, vertex, normal, taa_frame_count, blocker_distance);
 		}
 	}
 #endif

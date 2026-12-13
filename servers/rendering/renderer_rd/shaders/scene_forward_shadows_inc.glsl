@@ -6,6 +6,8 @@
 #ifndef SHADOWS_DISABLED
 
 // Compute shaders have no gl_FragCoord, so they provide the pixel position used for the noise.
+// They can also define SHADOW_BLOCKER_DISTANCE_USED to get the distance from the receiver to the
+// blocker along the light ray, which is 0 without a blocker. The scene shaders don't need it.
 #ifndef SHADOW_NOISE_POS
 #define SHADOW_NOISE_POS gl_FragCoord.xy
 #endif
@@ -115,10 +117,11 @@ half sample_omni_pcf_shadow(texture2D shadow, float blur_scale, vec2 coord, vec4
 	return half(avg * (1.0 / float(sc_soft_shadow_samples())));
 }
 
-half sample_directional_soft_shadow(texture2D shadow, vec3 pssm_coord, vec2 tex_scale, float taa_frame_count) {
+half sample_directional_soft_shadow(texture2D shadow, vec3 pssm_coord, vec2 tex_scale, float taa_frame_count, out float r_blocker_depth) {
 	//find blocker
 	float blocker_count = 0.0;
 	float blocker_average = 0.0;
+	r_blocker_depth = 0.0;
 
 	mat2 disk_rotation;
 	{
@@ -141,6 +144,7 @@ half sample_directional_soft_shadow(texture2D shadow, vec3 pssm_coord, vec2 tex_
 	if (blocker_count > 0.0) {
 		//blockers found, do soft shadow
 		blocker_average /= blocker_count;
+		r_blocker_depth = blocker_average;
 		float penumbra = (-pssm_coord.z + blocker_average) / (1.0 - blocker_average);
 		tex_scale *= penumbra;
 
@@ -161,8 +165,9 @@ half sample_directional_soft_shadow(texture2D shadow, vec3 pssm_coord, vec2 tex_
 }
 
 // Returns the shadow of an omni light, with its shadow opacity applied.
-half light_process_omni_shadow(uint idx, vec3 vertex, hvec3 normal, float taa_frame_count) {
+half light_process_omni_shadow(uint idx, vec3 vertex, hvec3 normal, float taa_frame_count, out float r_blocker_distance) {
 	half shadow = half(1.0);
+	r_blocker_distance = 0.0;
 	// there is a shadowmap
 	vec2 texel_size = scene_data_block.data.shadow_atlas_pixel_size;
 	vec4 base_uv_rect = omni_lights.data[idx].atlas_rect;
@@ -235,6 +240,7 @@ half light_process_omni_shadow(uint idx, vec3 vertex, hvec3 normal, float taa_fr
 		if (blocker_count > 0.0) {
 			//blockers found, do soft shadow
 			blocker_average /= blocker_count;
+			r_blocker_distance = max(shadow_len - (1.0 - blocker_average) / omni_lights.data[idx].inv_radius, 0.0);
 			float penumbra = (-z_norm + blocker_average) / (1.0 - blocker_average);
 			tangent *= penumbra;
 			bitangent *= penumbra;
@@ -286,15 +292,22 @@ half light_process_omni_shadow(uint idx, vec3 vertex, hvec3 normal, float taa_fr
 		float depth = shadow_len - omni_lights.data[idx].shadow_bias;
 		depth *= omni_lights.data[idx].inv_radius;
 		depth = 1.0 - depth;
+#ifdef SHADOW_BLOCKER_DISTANCE_USED
+		float blocker_depth = textureLod(sampler2D(shadow_atlas, SAMPLER_LINEAR_CLAMP), uv_rect.xy + (pos * 0.5 + 0.5) * uv_rect.zw, 0.0).r;
+		if (blocker_depth > depth) {
+			r_blocker_distance = max(shadow_len - (1.0 - blocker_depth) / omni_lights.data[idx].inv_radius, 0.0);
+		}
+#endif
 		shadow = mix(half(1.0), sample_omni_pcf_shadow(shadow_atlas, omni_lights.data[idx].soft_shadow_scale / shadow_sample.z, pos, uv_rect, flip_offset, depth, taa_frame_count), half(omni_lights.data[idx].shadow_opacity));
 	}
 	return shadow;
 }
 
 // Returns the shadow of a spot light, with its shadow opacity applied.
-half light_process_spot_shadow(uint idx, vec3 vertex, hvec3 normal, vec3 light_rel_vec, float light_length, hvec3 light_rel_vec_norm, float taa_frame_count) {
+half light_process_spot_shadow(uint idx, vec3 vertex, hvec3 normal, vec3 light_rel_vec, float light_length, hvec3 light_rel_vec_norm, float taa_frame_count, out float r_blocker_distance) {
 	vec3 spot_dir = spot_lights.data[idx].direction;
 	half shadow = half(1.0);
+	r_blocker_distance = 0.0;
 	vec3 normal_bias = vec3(normal) * light_length * spot_lights.data[idx].shadow_normal_bias * (1.0 - abs(dot(normal, light_rel_vec_norm)));
 
 	//there is a shadowmap
@@ -340,6 +353,11 @@ half light_process_spot_shadow(uint idx, vec3 vertex, hvec3 normal, vec3 light_r
 		if (blocker_count > 0.0) {
 			//blockers found, do soft shadow
 			blocker_average /= blocker_count;
+#ifdef SHADOW_BLOCKER_DISTANCE_USED
+			// The shadow map is a perspective projection, so unproject the blocker instead of linearizing its depth.
+			vec4 blocker = inverse(spot_lights.data[idx].shadow_matrix) * vec4(splane.xy, blocker_average, 1.0);
+			r_blocker_distance = distance(vertex, blocker.xyz / blocker.w);
+#endif
 			float penumbra = (-z_norm + blocker_average) / (1.0 - blocker_average);
 			uv_size *= penumbra;
 
@@ -362,14 +380,22 @@ half light_process_spot_shadow(uint idx, vec3 vertex, hvec3 normal, vec3 light_r
 	} else {
 		//hard shadow
 		vec3 shadow_uv = vec3(splane.xy * spot_lights.data[idx].atlas_rect.zw + spot_lights.data[idx].atlas_rect.xy, splane.z);
+#ifdef SHADOW_BLOCKER_DISTANCE_USED
+		float blocker_depth = textureLod(sampler2D(shadow_atlas, SAMPLER_LINEAR_CLAMP), shadow_uv.xy, 0.0).r;
+		if (blocker_depth > splane.z) {
+			vec4 blocker = inverse(spot_lights.data[idx].shadow_matrix) * vec4(splane.xy, blocker_depth, 1.0);
+			r_blocker_distance = distance(vertex, blocker.xyz / blocker.w);
+		}
+#endif
 		shadow = mix(half(1.0), sample_pcf_shadow(shadow_atlas, spot_lights.data[idx].soft_shadow_scale * scene_data_block.data.shadow_atlas_pixel_size, shadow_uv, taa_frame_count), half(spot_lights.data[idx].shadow_opacity));
 	}
 	return shadow;
 }
 
 // Returns the shadow of an area light, with its shadow opacity applied.
-half light_process_area_shadow(uint idx, vec3 vertex, hvec3 normal, float taa_frame_count) {
+half light_process_area_shadow(uint idx, vec3 vertex, hvec3 normal, float taa_frame_count, out float r_blocker_distance) {
 	half shadow = half(1.0);
+	r_blocker_distance = 0.0;
 	// there is a shadowmap
 	vec2 texel_size = scene_data_block.data.shadow_atlas_pixel_size;
 	vec4 base_uv_rect = area_lights.data[idx].atlas_rect;
@@ -437,6 +463,7 @@ half light_process_area_shadow(uint idx, vec3 vertex, hvec3 normal, float taa_fr
 		if (blocker_count > 0.0) {
 			//blockers found, do soft shadow
 			blocker_average /= blocker_count;
+			r_blocker_distance = max(shadow_len - (1.0 - blocker_average) / inv_center_range, 0.0);
 			float penumbra = (-z_norm + blocker_average) / (1.0 - blocker_average);
 			tangent *= penumbra;
 			bitangent *= penumbra;
@@ -480,6 +507,12 @@ half light_process_area_shadow(uint idx, vec3 vertex, hvec3 normal, float taa_fr
 		float depth = shadow_len - area_lights.data[idx].shadow_bias;
 		depth *= inv_center_range;
 		depth = 1.0 - depth;
+#ifdef SHADOW_BLOCKER_DISTANCE_USED
+		float blocker_depth = textureLod(sampler2D(shadow_atlas, SAMPLER_LINEAR_CLAMP), uv_rect.xy + (pos * 0.5 + 0.5) * uv_rect.zw, 0.0).r;
+		if (blocker_depth > depth) {
+			r_blocker_distance = max(shadow_len - (1.0 - blocker_depth) / inv_center_range, 0.0);
+		}
+#endif
 		shadow = mix(half(1.0), sample_omni_pcf_shadow(shadow_atlas, area_lights.data[idx].soft_shadow_scale / shadow_sample.z, pos, uv_rect, vec2(0), depth, taa_frame_count), half(area_lights.data[idx].shadow_opacity));
 	}
 	return shadow;
@@ -489,8 +522,10 @@ half light_process_area_shadow(uint idx, vec3 vertex, hvec3 normal, float taa_fr
 
 // Returns the shadow of directional light i, before its fade, shadow opacity and screen-space contact shadows.
 // geo_normal is the interpolated vertex normal, not the normal-mapped one.
-float light_process_directional_shadow(uint i, vec3 vertex, vec3 geo_normal, float taa_frame_count) {
+float light_process_directional_shadow(uint i, vec3 vertex, vec3 geo_normal, float taa_frame_count, out float r_blocker_distance) {
 	float shadow = 1.0;
+	r_blocker_distance = 0.0;
+	float blocker_depth;
 	float depth_z = -vertex.z;
 	vec3 light_dir = directional_lights.data[i].direction;
 	vec3 base_normal_bias = geo_normal * (1.0 - max(0.0, dot(light_dir, -geo_normal)));
@@ -518,7 +553,13 @@ float light_process_directional_shadow(uint i, vec3 vertex, vec3 geo_normal, flo
 			float range_begin = directional_lights.data[i].shadow_range_begin.x;
 			float test_radius = (range_pos - range_begin) * directional_lights.data[i].softshadow_angle;
 			vec2 tex_scale = directional_lights.data[i].uv_scale1 * test_radius;
-			shadow = sample_directional_soft_shadow(directional_shadow_atlas, pssm_coord.xyz, tex_scale * directional_lights.data[i].soft_shadow_scale, taa_frame_count);
+			shadow = sample_directional_soft_shadow(directional_shadow_atlas, pssm_coord.xyz, tex_scale * directional_lights.data[i].soft_shadow_scale, taa_frame_count, blocker_depth);
+#ifdef SHADOW_BLOCKER_DISTANCE_USED
+			if (blend_count == 0 && blocker_depth > 0.0) {
+				// Directional shadow maps store depth linearly over the split's range.
+				r_blocker_distance = (blocker_depth - pssm_coord.z) * directional_lights.data[i].shadow_z_range.x;
+			}
+#endif
 			blend_count++;
 		}
 
@@ -534,7 +575,13 @@ float light_process_directional_shadow(uint i, vec3 vertex, vec3 geo_normal, flo
 			float range_begin = directional_lights.data[i].shadow_range_begin.y;
 			float test_radius = (range_pos - range_begin) * directional_lights.data[i].softshadow_angle;
 			vec2 tex_scale = directional_lights.data[i].uv_scale2 * test_radius;
-			float s = sample_directional_soft_shadow(directional_shadow_atlas, pssm_coord.xyz, tex_scale * directional_lights.data[i].soft_shadow_scale, taa_frame_count);
+			float s = sample_directional_soft_shadow(directional_shadow_atlas, pssm_coord.xyz, tex_scale * directional_lights.data[i].soft_shadow_scale, taa_frame_count, blocker_depth);
+#ifdef SHADOW_BLOCKER_DISTANCE_USED
+			if (blend_count == 0 && blocker_depth > 0.0) {
+				// Directional shadow maps store depth linearly over the split's range.
+				r_blocker_distance = (blocker_depth - pssm_coord.z) * directional_lights.data[i].shadow_z_range.y;
+			}
+#endif
 
 			if (blend_count == 0) {
 				shadow = s;
@@ -559,7 +606,13 @@ float light_process_directional_shadow(uint i, vec3 vertex, vec3 geo_normal, flo
 			float range_begin = directional_lights.data[i].shadow_range_begin.z;
 			float test_radius = (range_pos - range_begin) * directional_lights.data[i].softshadow_angle;
 			vec2 tex_scale = directional_lights.data[i].uv_scale3 * test_radius;
-			float s = sample_directional_soft_shadow(directional_shadow_atlas, pssm_coord.xyz, tex_scale * directional_lights.data[i].soft_shadow_scale, taa_frame_count);
+			float s = sample_directional_soft_shadow(directional_shadow_atlas, pssm_coord.xyz, tex_scale * directional_lights.data[i].soft_shadow_scale, taa_frame_count, blocker_depth);
+#ifdef SHADOW_BLOCKER_DISTANCE_USED
+			if (blend_count == 0 && blocker_depth > 0.0) {
+				// Directional shadow maps store depth linearly over the split's range.
+				r_blocker_distance = (blocker_depth - pssm_coord.z) * directional_lights.data[i].shadow_z_range.z;
+			}
+#endif
 
 			if (blend_count == 0) {
 				shadow = s;
@@ -584,7 +637,13 @@ float light_process_directional_shadow(uint i, vec3 vertex, vec3 geo_normal, flo
 			float range_begin = directional_lights.data[i].shadow_range_begin.w;
 			float test_radius = (range_pos - range_begin) * directional_lights.data[i].softshadow_angle;
 			vec2 tex_scale = directional_lights.data[i].uv_scale4 * test_radius;
-			float s = sample_directional_soft_shadow(directional_shadow_atlas, pssm_coord.xyz, tex_scale * directional_lights.data[i].soft_shadow_scale, taa_frame_count);
+			float s = sample_directional_soft_shadow(directional_shadow_atlas, pssm_coord.xyz, tex_scale * directional_lights.data[i].soft_shadow_scale, taa_frame_count, blocker_depth);
+#ifdef SHADOW_BLOCKER_DISTANCE_USED
+			if (blend_count == 0 && blocker_depth > 0.0) {
+				// Directional shadow maps store depth linearly over the split's range.
+				r_blocker_distance = (blocker_depth - pssm_coord.z) * directional_lights.data[i].shadow_z_range.w;
+			}
+#endif
 
 			if (blend_count == 0) {
 				shadow = s;
@@ -634,6 +693,16 @@ float light_process_directional_shadow(uint i, vec3 vertex, vec3 geo_normal, flo
 		}
 
 		pssm_coord /= pssm_coord.w;
+
+#ifdef SHADOW_BLOCKER_DISTANCE_USED
+		{
+			int split = depth_z < directional_lights.data[i].shadow_split_offsets.x ? 0 : (depth_z < directional_lights.data[i].shadow_split_offsets.y ? 1 : (depth_z < directional_lights.data[i].shadow_split_offsets.z ? 2 : 3));
+			blocker_depth = textureLod(sampler2D(directional_shadow_atlas, SAMPLER_LINEAR_CLAMP), pssm_coord.xy, 0.0).r;
+			if (blocker_depth > pssm_coord.z) {
+				r_blocker_distance = (blocker_depth - pssm_coord.z) * directional_lights.data[i].shadow_z_range[split];
+			}
+		}
+#endif
 
 		shadow = sample_directional_pcf_shadow(directional_shadow_atlas, scene_data_block.data.directional_shadow_pixel_size * directional_lights.data[i].soft_shadow_scale * (blur_factor + (1.0 - blur_factor) * float(directional_lights.data[i].blend_splits)), pssm_coord, taa_frame_count);
 

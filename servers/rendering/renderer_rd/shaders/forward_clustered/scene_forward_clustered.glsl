@@ -2447,7 +2447,8 @@ void fragment_shader(in SceneData scene_data) {
 
 				if (directional_lights.data[i].shadow_opacity > 0.001) {
 					if (!temporal_shadow_fetch(directional_lights.data[i].temporal_shadow_slot, shadow)) {
-						shadow = light_process_directional_shadow(i, vertex, geo_normal, scene_data.taa_frame_count);
+						float blocker_distance;
+						shadow = light_process_directional_shadow(i, vertex, geo_normal, scene_data.taa_frame_count, blocker_distance);
 					}
 
 #ifdef USE_LIGHTMAP

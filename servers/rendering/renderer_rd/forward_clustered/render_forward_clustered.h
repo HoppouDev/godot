@@ -123,6 +123,8 @@ public:
 			Rect2i slot_rects[RenderDataRD::MAX_TEMPORAL_SHADOW_SLOTS]; // Screen area covered by the light this frame.
 			Rect2i slot_prev_rects[RenderDataRD::MAX_TEMPORAL_SHADOW_SLOTS]; // Where the history was written last frame.
 			bool slot_reset[RenderDataRD::MAX_TEMPORAL_SHADOW_SLOTS] = {};
+			Transform3D slot_prev_light_transforms[RenderDataRD::MAX_TEMPORAL_SHADOW_SLOTS]; // To follow moving lights.
+			RID resolve_uniform_buffer;
 
 			uint64_t last_frame = 0; // Frame number of the last frame rendered with temporal shadows.
 			uint32_t frame = 0; // Frames rendered with temporal shadows, which varies the shadow noise.

@@ -126,6 +126,9 @@ void RenderForwardClustered::RenderBufferDataForwardClustered::free_data() {
 		render_buffers->clear_context(RB_SCOPE_SSCS);
 		render_buffers->clear_context(RB_SCOPE_TEMPORAL_SHADOWS);
 	}
+	if (temporal_shadows.resolve_uniform_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(temporal_shadows.resolve_uniform_buffer);
+	}
 	temporal_shadows = TemporalShadowsData();
 
 	if (cluster_builder) {
@@ -1727,7 +1730,27 @@ void RenderForwardClustered::_process_temporal_shadows(RenderDataRD *p_render_da
 		slot.rect = ts.slot_rects[s];
 		slot.prev_rect = ts.slot_prev_rects[s];
 		slot.reset = ts.slot_reset[s];
-		switch (light_storage->light_get_type(light_storage->light_instance_get_base_light(ts.slot_lights[s]))) {
+
+		// Both positions are in the current view space, so only the light's own motion remains between them.
+		const Transform3D world_to_view = p_render_data->scene_data->cam_transform.affine_inverse();
+		const Transform3D light_transform = light_storage->light_instance_get_base_transform(ts.slot_lights[s]);
+		const Transform3D prev_light_transform = slot.reset ? light_transform : ts.slot_prev_light_transforms[s];
+		ts.slot_prev_light_transforms[s] = light_transform;
+		const RSE::LightType light_type = light_storage->light_get_type(light_storage->light_instance_get_base_light(ts.slot_lights[s]));
+		if (light_type == RSE::LIGHT_DIRECTIONAL) {
+			// Directional lights face -Z, so +Z points to the light.
+			const Vector3 direction = world_to_view.basis.xform(light_transform.basis.get_column(2)).normalized();
+			const Vector3 prev_direction = world_to_view.basis.xform(prev_light_transform.basis.get_column(2)).normalized();
+			slot.light_position = Vector4(direction.x, direction.y, direction.z, 0.0);
+			slot.prev_light_position = Vector4(prev_direction.x, prev_direction.y, prev_direction.z, 0.0);
+		} else {
+			const Vector3 position = world_to_view.xform(light_transform.origin);
+			const Vector3 prev_position = world_to_view.xform(prev_light_transform.origin);
+			slot.light_position = Vector4(position.x, position.y, position.z, 1.0);
+			slot.prev_light_position = Vector4(prev_position.x, prev_position.y, prev_position.z, 1.0);
+		}
+
+		switch (light_type) {
 			case RSE::LIGHT_DIRECTIONAL:
 				slot.light_type = RendererRD::TemporalShadows::LIGHT_TYPE_DIRECTIONAL;
 				break;
@@ -1764,8 +1787,13 @@ void RenderForwardClustered::_process_temporal_shadows(RenderDataRD *p_render_da
 	ts.history_index = 1 - ts.history_index;
 	ts.frame++;
 
+	if (ts.resolve_uniform_buffer.is_null()) {
+		ts.resolve_uniform_buffer = RD::get_singleton()->uniform_buffer_create(RendererRD::TemporalShadows::get_resolve_uniform_buffer_size());
+	}
+
 	RendererRD::TemporalShadows::ProcessParams params;
 	params.scene_uniform_buffer = p_render_data->scene_data->get_uniform_buffer();
+	params.resolve_uniform_buffer = ts.resolve_uniform_buffer;
 	params.shadow_sampler = shadow_sampler;
 	params.shadow_atlas = light_storage->owns_shadow_atlas(p_render_data->shadow_atlas) ? light_storage->shadow_atlas_get_texture(p_render_data->shadow_atlas) : RID();
 	if (params.shadow_atlas.is_null()) {

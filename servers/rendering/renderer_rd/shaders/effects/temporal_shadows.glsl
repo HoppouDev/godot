@@ -36,6 +36,9 @@ layout(set = 0, binding = 2) uniform texture2D depth_buffer;
 #define LIGHT_TYPE_AREA 3
 
 #define FLAG_RESET (1 << 0)
+#define FLAG_LIGHT_MOVED (1 << 1)
+
+#define MAX_SLOTS 4
 
 layout(push_constant, std430) uniform Params {
 	ivec2 rect_offset;
@@ -57,9 +60,9 @@ layout(push_constant, std430) uniform Params {
 
 #ifdef MODE_RESOLVE
 	ivec4 prev_rect; // Offset and size of the rect the history was written to last frame.
-	vec4 prev_view_z; // Row of the transform from the current to the previous view space that gives z.
 	uint flags;
-	uint pad[3];
+	uint slot;
+	uint pad[2];
 #endif
 }
 params;
@@ -155,6 +158,8 @@ uint sc_directional_penumbra_shadow_samples() {
 
 vec2 shadow_noise_pos;
 #define SHADOW_NOISE_POS shadow_noise_pos
+// The resolve follows moving casters with it.
+#define SHADOW_BLOCKER_DISTANCE_USED
 
 #define DIRECTIONAL_SHADOW_PROCESS_USED
 #include "../scene_forward_shadows_inc.glsl"
@@ -204,10 +209,11 @@ void main() {
 	shadow_noise_pos = vec2(pos) + 0.5;
 	float frame = float(params.frame);
 	float shadow = 1.0;
+	float blocker_distance = 0.0;
 
 	if (params.light_type == LIGHT_TYPE_DIRECTIONAL) {
 		vec3 geo_normal = compute_geometric_normal(pos, depth, vertex);
-		shadow = light_process_directional_shadow(params.light_index, vertex, geo_normal, frame);
+		shadow = light_process_directional_shadow(params.light_index, vertex, geo_normal, frame, blocker_distance);
 	} else {
 		hvec3 normal = hvec3(normalize(texelFetch(sampler2D(normal_roughness_buffer, nearest_sampler), pos, 0).xyz * 2.0 - 1.0));
 		uint idx = params.light_index;
@@ -216,24 +222,24 @@ void main() {
 			vec3 light_rel_vec = omni_lights.data[idx].position - vertex;
 			// Out of range, the light doesn't reach this pixel.
 			if (length(light_rel_vec) * omni_lights.data[idx].inv_radius < 1.0) {
-				shadow = float(light_process_omni_shadow(idx, vertex, normal, frame));
+				shadow = float(light_process_omni_shadow(idx, vertex, normal, frame, blocker_distance));
 			}
 		} else if (params.light_type == LIGHT_TYPE_SPOT) {
 			vec3 light_rel_vec = spot_lights.data[idx].position - vertex;
 			float light_length = length(light_rel_vec);
 			if (light_length * spot_lights.data[idx].inv_radius < 1.0) {
 				hvec3 light_rel_vec_norm = hvec3(light_rel_vec / light_length);
-				shadow = float(light_process_spot_shadow(idx, vertex, normal, light_rel_vec, light_length, light_rel_vec_norm, frame));
+				shadow = float(light_process_spot_shadow(idx, vertex, normal, light_rel_vec, light_length, light_rel_vec_norm, frame, blocker_distance));
 			}
 		} else {
 			// Pixels behind an area light aren't lit by it.
 			if (dot(area_lights.data[idx].direction, vertex - area_lights.data[idx].position) > 0.0) {
-				shadow = float(light_process_area_shadow(idx, vertex, normal, frame));
+				shadow = float(light_process_area_shadow(idx, vertex, normal, frame, blocker_distance));
 			}
 		}
 	}
 
-	imageStore(mask_image, out_pos, vec4(shadow, 0.0, 0.0, 0.0));
+	imageStore(mask_image, out_pos, vec4(shadow, blocker_distance, 0.0, 0.0));
 }
 
 #endif // MODE_MASK
@@ -248,12 +254,88 @@ layout(set = 0, binding = 7) uniform texture2D velocity_buffer;
 layout(set = 0, binding = 8) uniform texture2DArray prev_history_texture;
 layout(rg16f, set = 0, binding = 9) uniform restrict writeonly image2DArray history_image;
 
+layout(set = 0, binding = 10, std140) uniform ResolveData {
+	mat4 view_to_prev_view;
+	mat4 prev_view_to_view;
+	// In the current view space. For directional lights, w is 0 and xyz is the direction to the light.
+	vec4 light_position[MAX_SLOTS];
+	vec4 prev_light_position[MAX_SLOTS];
+}
+resolve_data;
+
 // History length after which a pixel stops converging further, while still and while moving.
 #define MAX_HISTORY_LENGTH 32.0
 #define MAX_HISTORY_LENGTH_MOVING 16.0
+#define MAX_HISTORY_LENGTH_SHADOW_MOVED 8.0
 
 shared vec4 tile_normal_depth[TILE_SIZE * TILE_SIZE];
-shared float tile_shadow[TILE_SIZE * TILE_SIZE];
+shared vec2 tile_shadow[TILE_SIZE * TILE_SIZE]; // Shadow and blocker distance.
+
+vec3 project(mat4 p_projection, vec3 p_view_pos) {
+	vec4 clip = p_projection * vec4(p_view_pos, 1.0);
+	return vec3(clip.xy / clip.w * 0.5 + 0.5, clip.z / clip.w);
+}
+
+vec3 unproject(mat4 p_inv_projection, vec3 p_screen_pos) {
+	vec4 view = p_inv_projection * vec4(p_screen_pos.xy * 2.0 - 1.0, p_screen_pos.z, 1.0);
+	return view.xyz / view.w;
+}
+
+// A static receiver doesn't move, but the shadow on it does when its caster or the light moves.
+// Finds where the shadow at p_vertex was last frame: the caster point is moved back by its own
+// motion vector (if it's visible on screen), and the light ray through it is intersected with
+// the receiver's plane. Returns false if neither the caster nor the light moved.
+bool get_shadow_prev_uv(vec3 p_vertex, vec3 p_normal, float p_blocker_distance, out vec2 r_prev_uv, out vec3 r_prev_vertex) {
+	vec4 light = resolve_data.light_position[params.slot];
+	vec4 prev_light = resolve_data.prev_light_position[params.slot];
+	bool directional = light.w == 0.0;
+
+	vec3 to_light = directional ? light.xyz : normalize(light.xyz - p_vertex);
+	vec3 blocker = p_vertex + to_light * p_blocker_distance;
+	vec3 prev_blocker = blocker;
+	bool moved = bool(params.flags & FLAG_LIGHT_MOVED);
+
+	vec3 blocker_screen = project(scene_data_block.data.projection_matrix_view[params.view], blocker);
+	if (all(greaterThanEqual(blocker_screen.xy, vec2(0.0))) && all(lessThan(blocker_screen.xy, vec2(1.0)))) {
+		ivec2 blocker_pos = ivec2(blocker_screen.xy * vec2(params.screen_size));
+		float visible_depth = texelFetch(sampler2DArray(linear_depth_texture, nearest_sampler), ivec3(blocker_pos, params.view), 0).r;
+		bool dynamic_caster = texelFetch(sampler2D(normal_roughness_buffer, nearest_sampler), blocker_pos, 0).w > 0.5;
+		// The blocker point is on the side facing the light, which is visible if the camera is near the
+		// light, otherwise the visible surface of the same object is close enough to share its motion.
+		if (dynamic_caster && abs(visible_depth + blocker.z) < clamp(0.1 * -blocker.z, 0.05, 1.0)) {
+			vec2 velocity = texelFetch(sampler2D(velocity_buffer, nearest_sampler), blocker_pos, 0).xy;
+			// Where the blocker would be last frame if only the camera had moved, and where it really was.
+			vec3 prev_view_blocker = (resolve_data.view_to_prev_view * vec4(blocker, 1.0)).xyz;
+			vec3 static_screen = project(scene_data_block.prev_data.projection_matrix_view[params.view], prev_view_blocker);
+			vec2 object_motion = blocker_screen.xy + velocity - static_screen.xy;
+			if (length(object_motion * vec2(params.screen_size)) > 0.25) {
+				// Motion vectors don't tell the motion along the view direction, so keep the depth.
+				vec3 prev_view_moved = unproject(scene_data_block.prev_data.inv_projection_matrix_view[params.view], vec3(static_screen.xy + object_motion, static_screen.z));
+				prev_blocker = (resolve_data.prev_view_to_view * vec4(prev_view_moved, 1.0)).xyz;
+				moved = true;
+			}
+		}
+	}
+
+	if (!moved) {
+		return false;
+	}
+
+	vec3 ray = directional ? -prev_light.xyz : normalize(prev_blocker - prev_light.xyz);
+	float ray_dot_normal = dot(ray, p_normal);
+	if (abs(ray_dot_normal) < 0.05) {
+		return false; // Grazing, the intersection is unstable.
+	}
+	float t = dot(p_vertex - prev_blocker, p_normal) / ray_dot_normal;
+	if (t < 0.0) {
+		return false;
+	}
+
+	r_prev_vertex = prev_blocker + ray * t;
+	vec3 prev_view_pos = (resolve_data.view_to_prev_view * vec4(r_prev_vertex, 1.0)).xyz;
+	r_prev_uv = project(scene_data_block.prev_data.projection_matrix_view[params.view], prev_view_pos).xy;
+	return true;
+}
 
 void load_tile() {
 	ivec2 tile_origin = params.rect_offset + ivec2(gl_WorkGroupID.xy) * GROUP_SIZE - TILE_BORDER;
@@ -264,14 +346,14 @@ void load_tile() {
 		// The mask is only valid inside the light's rect. A depth of 0 excludes a texel from the filter.
 		if (any(lessThan(pos, params.rect_offset)) || any(greaterThanEqual(pos, rect_end))) {
 			tile_normal_depth[i] = vec4(0.0);
-			tile_shadow[i] = 1.0;
+			tile_shadow[i] = vec2(1.0, 0.0);
 			continue;
 		}
 
 		vec3 normal = texelFetch(sampler2D(normal_roughness_buffer, nearest_sampler), pos, 0).xyz * 2.0 - 1.0;
 		float linear_depth = texelFetch(sampler2DArray(linear_depth_texture, nearest_sampler), ivec3(pos, params.view), 0).r;
 		tile_normal_depth[i] = vec4(normalize(normal), linear_depth);
-		tile_shadow[i] = texelFetch(sampler2DArray(mask_texture, nearest_sampler), ivec3(pos, params.view), 0).r;
+		tile_shadow[i] = texelFetch(sampler2DArray(mask_texture, nearest_sampler), ivec3(pos, params.view), 0).rg;
 	}
 }
 
@@ -292,21 +374,27 @@ void main() {
 		imageStore(history_image, out_pos, vec4(1.0, 0.0, 0.0, 0.0));
 		return;
 	}
-	float center_shadow = tile_shadow[center];
+	float center_shadow = tile_shadow[center].x;
 
 	// Mean and deviation of the noisy shadow over the neighbors on the same surface.
 	float weight_sum = 0.0;
 	float moment1 = 0.0;
 	float moment2 = 0.0;
+	float blocker_sum = 0.0;
+	float blocker_count = 0.0;
 	for (int y = -TILE_BORDER; y <= TILE_BORDER; y++) {
 		for (int x = -TILE_BORDER; x <= TILE_BORDER; x++) {
 			uint i = uint(int(center) + y * TILE_SIZE + x);
 			vec4 normal_depth = tile_normal_depth[i];
 			if (normal_depth.w > 0.0 && abs(normal_depth.w - center_depth) < 0.05 * center_depth && dot(normal_depth.xyz, center_normal_depth.xyz) > 0.8) {
-				float s = tile_shadow[i];
+				vec2 s = tile_shadow[i];
 				weight_sum += 1.0;
-				moment1 += s;
-				moment2 += s * s;
+				moment1 += s.x;
+				moment2 += s.x * s.x;
+				if (s.y > 0.0) {
+					blocker_sum += s.y;
+					blocker_count += 1.0;
+				}
 			}
 		}
 	}
@@ -325,9 +413,16 @@ void main() {
 	// Where the surface was last frame, to reject history that belonged to another surface.
 	float expected_prev_depth = center_depth;
 	float depth_tolerance = 0.1;
+	bool shadow_moved = false;
 	if (!dynamic_receiver) {
 		vec3 vertex = reconstruct_view_pos(pos, read_depth(pos));
-		expected_prev_depth = -dot(params.prev_view_z, vec4(vertex, 1.0));
+		vec3 prev_vertex = vertex;
+		// Use the blocker distance averaged over the neighborhood, which is less noisy.
+		if (blocker_count > 0.0 || bool(params.flags & FLAG_LIGHT_MOVED)) {
+			float blocker_distance = blocker_count > 0.0 ? blocker_sum / blocker_count : 0.0;
+			shadow_moved = get_shadow_prev_uv(vertex, center_normal_depth.xyz, blocker_distance, prev_uv, prev_vertex);
+		}
+		expected_prev_depth = -(resolve_data.view_to_prev_view * vec4(prev_vertex, 1.0)).z;
 		depth_tolerance = 0.02;
 	}
 
@@ -374,7 +469,9 @@ void main() {
 		history_length = min(history_length, 3.0);
 	}
 
-	history_length = min(history_length + 1.0, moving ? MAX_HISTORY_LENGTH_MOVING : MAX_HISTORY_LENGTH);
+	// The shadow motion vector is an approximation, so trust less history when following it.
+	float max_history_length = shadow_moved ? MAX_HISTORY_LENGTH_SHADOW_MOVED : (moving ? MAX_HISTORY_LENGTH_MOVING : MAX_HISTORY_LENGTH);
+	history_length = min(history_length + 1.0, max_history_length);
 	float accumulated = mix(clipped_history, center_shadow, 1.0 / history_length);
 	// Until a pixel has a few frames of history, the spatial mean hides the noise better.
 	float result = mix(mean, accumulated, smoothstep(1.0, 6.0, history_length));

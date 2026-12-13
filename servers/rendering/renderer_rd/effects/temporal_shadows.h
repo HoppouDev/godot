@@ -69,10 +69,14 @@ public:
 		Rect2i rect;
 		Rect2i prev_rect;
 		bool reset = false;
+		// In the current view space. For directional lights, w is 0 and xyz is the direction to the light.
+		Vector4 light_position;
+		Vector4 prev_light_position;
 	};
 
 	struct ProcessParams {
 		RID scene_uniform_buffer;
+		RID resolve_uniform_buffer; // Created with get_resolve_uniform_buffer_size(), one per viewport.
 		RID shadow_sampler;
 		RID shadow_atlas;
 		RID directional_shadow_atlas;
@@ -103,6 +107,8 @@ public:
 	// leaves the history undefined.
 	bool ensure_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, uint32_t p_slot_capacity);
 	void process(Ref<RenderSceneBuffersRD> p_render_buffers, const ProcessParams &p_params);
+
+	static uint32_t get_resolve_uniform_buffer_size();
 
 	// The accumulated shadows written in the history with p_history_index, one layer per slot and view.
 	// Returns an invalid RID if the buffers aren't allocated.
@@ -139,13 +145,21 @@ private:
 	struct ResolvePushConstant {
 		PushConstant base;
 		int32_t prev_rect[4];
-		float prev_view_z[4];
 		uint32_t flags;
-		uint32_t pad[3];
+		uint32_t slot;
+		uint32_t pad[2];
+	};
+
+	struct ResolveUniformBuffer {
+		float view_to_prev_view[16];
+		float prev_view_to_view[16];
+		float light_position[MAX_SLOTS][4];
+		float prev_light_position[MAX_SLOTS][4];
 	};
 
 	enum ResolveFlags {
 		RESOLVE_FLAG_RESET = 1 << 0,
+		RESOLVE_FLAG_LIGHT_MOVED = 1 << 1,
 	};
 
 	TemporalShadowsShaderRD shader;

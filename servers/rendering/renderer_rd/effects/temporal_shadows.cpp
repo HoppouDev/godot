@@ -168,6 +168,10 @@ bool TemporalShadows::ensure_buffers(Ref<RenderSceneBuffersRD> p_render_buffers,
 	return true;
 }
 
+uint32_t TemporalShadows::get_resolve_uniform_buffer_size() {
+	return sizeof(ResolveUniformBuffer);
+}
+
 RID TemporalShadows::get_history_texture(Ref<RenderSceneBuffersRD> p_render_buffers, uint32_t p_history_index) const {
 	ERR_FAIL_COND_V(p_render_buffers.is_null(), RID());
 	const StringName name = p_history_index ? RB_TEMPORAL_SHADOWS_HISTORY1 : RB_TEMPORAL_SHADOWS_HISTORY0;
@@ -204,10 +208,21 @@ void TemporalShadows::process(Ref<RenderSceneBuffersRD> p_render_buffers, const 
 
 	RD::Uniform u_scene_data(RD::UNIFORM_TYPE_UNIFORM_BUFFER, 0, p_params.scene_uniform_buffer);
 	RD::Uniform u_nearest_sampler(RD::UNIFORM_TYPE_SAMPLER, 1, nearest_sampler_rd);
+	RD::Uniform u_resolve_data(RD::UNIFORM_TYPE_UNIFORM_BUFFER, 10, p_params.resolve_uniform_buffer);
 
-	// Row 2 of the transform from the current to the previous view space gives the previous depth.
-	const Transform3D &view_to_prev_view = p_params.view_to_prev_view;
-	const float prev_view_z[4] = { (float)view_to_prev_view.basis.rows[2][0], (float)view_to_prev_view.basis.rows[2][1], (float)view_to_prev_view.basis.rows[2][2], (float)view_to_prev_view.origin.z };
+	{
+		ResolveUniformBuffer resolve_data = {};
+		MaterialStorage::store_transform(p_params.view_to_prev_view, resolve_data.view_to_prev_view);
+		MaterialStorage::store_transform(p_params.view_to_prev_view.affine_inverse(), resolve_data.prev_view_to_view);
+		for (uint32_t i = 0; i < p_params.slot_count; i++) {
+			const Slot &slot = p_params.slots[i];
+			for (int j = 0; j < 4; j++) {
+				resolve_data.light_position[slot.index][j] = slot.light_position[j];
+				resolve_data.prev_light_position[slot.index][j] = slot.prev_light_position[j];
+			}
+		}
+		rd->buffer_update(p_params.resolve_uniform_buffer, 0, sizeof(ResolveUniformBuffer), &resolve_data);
+	}
 
 	for (uint32_t v = 0; v < view_count; v++) {
 		RD::Uniform u_depth_buffer(RD::UNIFORM_TYPE_TEXTURE, 2, p_render_buffers->get_depth_texture(v));
@@ -283,10 +298,11 @@ void TemporalShadows::process(Ref<RenderSceneBuffersRD> p_render_buffers, const 
 				push_constant.prev_rect[1] = slot.prev_rect.position.y;
 				push_constant.prev_rect[2] = slot.prev_rect.size.width;
 				push_constant.prev_rect[3] = slot.prev_rect.size.height;
-				for (int j = 0; j < 4; j++) {
-					push_constant.prev_view_z[j] = prev_view_z[j];
-				}
+				push_constant.slot = slot.index;
 				push_constant.flags = slot.reset ? RESOLVE_FLAG_RESET : 0;
+				if (!slot.reset && !slot.light_position.is_equal_approx(slot.prev_light_position)) {
+					push_constant.flags |= RESOLVE_FLAG_LIGHT_MOVED;
+				}
 
 				RD::Uniform u_mask(RD::UNIFORM_TYPE_TEXTURE, 3, mask);
 				RD::Uniform u_linear_depth(RD::UNIFORM_TYPE_TEXTURE, 4, linear_depth);
@@ -297,7 +313,7 @@ void TemporalShadows::process(Ref<RenderSceneBuffersRD> p_render_buffers, const 
 				RD::Uniform u_history(RD::UNIFORM_TYPE_IMAGE, 9, history);
 
 				rd->compute_list_bind_compute_pipeline(compute_list, pipelines[MODE_RESOLVE]);
-				rd->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(resolve_shader, 0, u_scene_data, u_nearest_sampler, u_depth_buffer, u_mask, u_linear_depth, u_prev_linear_depth, u_normal_roughness, u_velocity, u_prev_history, u_history), 0);
+				rd->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(resolve_shader, 0, u_scene_data, u_nearest_sampler, u_depth_buffer, u_mask, u_linear_depth, u_prev_linear_depth, u_normal_roughness, u_velocity, u_prev_history, u_history, u_resolve_data), 0);
 				rd->compute_list_set_push_constant(compute_list, &push_constant, sizeof(ResolvePushConstant));
 				rd->compute_list_dispatch_threads(compute_list, slot.rect.size.width, slot.rect.size.height, 1);
 				rd->compute_list_add_barrier(compute_list);
