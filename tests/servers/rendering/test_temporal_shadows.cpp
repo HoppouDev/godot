@@ -223,6 +223,12 @@ TEST_CASE("[TemporalShadows] History length from time") {
 	CHECK_MESSAGE(TemporalShadows::get_history_length(TemporalShadows::HISTORY_TIME, 1.0 / 1000.0) == doctest::Approx(128.0), "The history length has an upper limit.");
 }
 
+TEST_CASE("[TemporalShadows] Old probes stop ranking the lights") {
+	CHECK_MESSAGE(TemporalShadows::is_probe_current(100, 97), "A probe read back a few frames later still ranks the lights.");
+	CHECK(TemporalShadows::is_probe_current(100, 100 - TemporalShadows::PROBE_MAX_AGE));
+	CHECK_MESSAGE(!TemporalShadows::is_probe_current(100, 99 - TemporalShadows::PROBE_MAX_AGE), "A probe no frame has replaced, such as when no light is accumulated, expires.");
+}
+
 TEST_CASE("[TemporalShadows] Tier sample quality") {
 	CHECK(TemporalShadows::get_tier_shadow_quality(RSE::SHADOW_QUALITY_SOFT_HIGH, TemporalShadows::SAMPLE_QUALITY_PROJECT) == RSE::SHADOW_QUALITY_SOFT_HIGH);
 	CHECK(TemporalShadows::get_tier_shadow_quality(RSE::SHADOW_QUALITY_SOFT_HIGH, TemporalShadows::SAMPLE_QUALITY_REDUCED) == RSE::SHADOW_QUALITY_SOFT_MEDIUM);

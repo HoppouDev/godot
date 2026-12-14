@@ -75,6 +75,10 @@ bool TemporalShadows::can_write_probe(const Size2i &p_texel_count) {
 	return p_texel_count.width >= int(PROBE_WIDTH * 2) && p_texel_count.height >= int(PROBE_HEIGHT * 2);
 }
 
+bool TemporalShadows::is_probe_current(uint64_t p_frame, uint64_t p_probe_frame) {
+	return p_probe_frame + PROBE_MAX_AGE >= p_frame;
+}
+
 float TemporalShadows::get_mean_attenuation(const LightReach &p_light, const Vector3 *p_points, uint32_t p_point_count, uint32_t &r_reached) {
 	r_reached = 0;
 	if (p_light.range <= 0.0) {

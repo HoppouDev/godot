@@ -92,6 +92,11 @@ public:
 	static uint32_t get_probe_buffer_size();
 	// Whether a tier with p_texel_count texels has a texel at the center of every probe cell.
 	static bool can_write_probe(const Size2i &p_texel_count);
+	// Only frames that accumulate a light write the probe, so a probe in which no light reaches anything
+	// would keep every light out for good. Past this many frames, it no longer ranks the lights.
+	static constexpr uint64_t PROBE_MAX_AGE = 8;
+	// Whether the probe written in frame p_probe_frame still ranks the lights in frame p_frame.
+	static bool is_probe_current(uint64_t p_frame, uint64_t p_probe_frame);
 
 	// Where a positional light reaches, to evaluate its attenuation like the scene shaders do.
 	struct LightReach {

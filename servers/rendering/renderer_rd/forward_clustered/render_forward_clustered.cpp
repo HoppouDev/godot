@@ -1655,7 +1655,7 @@ bool RenderForwardClustered::_update_temporal_shadow_slots(RenderDataRD *p_rende
 	// A light whose rect covers this many probe samples but reaches none of their surfaces lights nothing visible.
 	const float probe_cell_area = float(screen_size.width * screen_size.height) / float(RendererRD::TemporalShadows::PROBE_WIDTH * RendererRD::TemporalShadows::PROBE_HEIGHT);
 	// Readbacks requested before the ranking was turned off still arrive, so the setting is checked here.
-	const bool has_probe = rb->get_temporal_shadows().use_visible_surface_ranking && ts.probe_sample_count > 0;
+	const bool has_probe = rb->get_temporal_shadows().use_visible_surface_ranking && ts.probe_sample_count > 0 && RendererRD::TemporalShadows::is_probe_current(frame, ts.probe_frame);
 	const bool physical_light_units = is_using_physical_light_units();
 	uint32_t directional_index = 0;
 	for (uint32_t i = 0; i < p_render_data->lights->size(); i++) {
@@ -1994,17 +1994,18 @@ void RenderForwardClustered::_process_temporal_shadows(RenderDataRD *p_render_da
 
 	// The probe arrives a few frames later, and ranks the lights from then on.
 	if (probe_written) {
-		RD::get_singleton()->buffer_get_data_async(ts.probe_buffer, callable_mp_static(&RenderForwardClustered::_temporal_shadow_probe_received).bind(rb_data, p_render_data->scene_data->cam_transform));
+		RD::get_singleton()->buffer_get_data_async(ts.probe_buffer, callable_mp_static(&RenderForwardClustered::_temporal_shadow_probe_received).bind(rb_data, p_render_data->scene_data->cam_transform, RSG::rasterizer->get_frame_number()));
 	}
 
 	RD::get_singleton()->draw_command_end_label();
 }
 
-void RenderForwardClustered::_temporal_shadow_probe_received(const Vector<uint8_t> &p_data, Ref<RenderBufferDataForwardClustered> p_rb_data, const Transform3D &p_cam_transform) {
+void RenderForwardClustered::_temporal_shadow_probe_received(const Vector<uint8_t> &p_data, Ref<RenderBufferDataForwardClustered> p_rb_data, const Transform3D &p_cam_transform, uint64_t p_frame) {
 	using TemporalShadows = RendererRD::TemporalShadows;
 	ERR_FAIL_COND(p_rb_data.is_null() || p_data.size() < int(TemporalShadows::get_probe_buffer_size()));
 	RenderBufferDataForwardClustered::TemporalShadowsData &ts = p_rb_data->temporal_shadows;
 
+	ts.probe_frame = p_frame;
 	const float *points = reinterpret_cast<const float *>(p_data.ptr());
 	ts.probe_sample_count = TemporalShadows::PROBE_WIDTH * TemporalShadows::PROBE_HEIGHT;
 	ts.probe_points.clear();

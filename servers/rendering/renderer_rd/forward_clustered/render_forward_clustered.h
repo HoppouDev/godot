@@ -131,6 +131,7 @@ public:
 			// The visible surfaces, in world space, from the probe of a few frames ago. Empty until it's read back.
 			LocalVector<Vector3> probe_points;
 			uint32_t probe_sample_count = 0; // Probe samples, including those that hit the sky.
+			uint64_t probe_frame = 0; // Frame number of the frame the probe was written in.
 
 			uint64_t last_frame = 0; // Frame number of the last frame rendered with temporal shadows.
 			uint32_t frame = 0; // Frames rendered with temporal shadows, which varies the shadow noise.
@@ -829,7 +830,7 @@ private:
 	uint32_t _get_temporal_shadow_tiers(const Ref<RenderSceneBuffersRD> &p_render_buffers, RendererRD::TemporalShadows::TierConfig *r_tiers) const;
 	bool _update_temporal_shadow_slots(RenderDataRD *p_render_data, Ref<RenderBufferDataForwardClustered> &p_rb_data);
 	void _process_temporal_shadows(RenderDataRD *p_render_data, const RID *p_normal_roughness_slices);
-	static void _temporal_shadow_probe_received(const Vector<uint8_t> &p_data, Ref<RenderBufferDataForwardClustered> p_rb_data, const Transform3D &p_cam_transform);
+	static void _temporal_shadow_probe_received(const Vector<uint8_t> &p_data, Ref<RenderBufferDataForwardClustered> p_rb_data, const Transform3D &p_cam_transform, uint64_t p_frame);
 	void _process_sss(Ref<RenderSceneBuffersRD> p_render_buffers, const Projection &p_camera);
 
 	/* Debug */
