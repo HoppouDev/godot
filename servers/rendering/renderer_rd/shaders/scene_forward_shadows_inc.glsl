@@ -12,6 +12,15 @@
 #define SHADOW_NOISE_POS gl_FragCoord.xy
 #endif
 
+// The sample offsets of the shadow filters, which the temporal shadows effect replaces with offsets for
+// its own sample counts.
+#ifndef SHADOW_KERNEL_DIRECTIONAL_PENUMBRA
+#define SHADOW_KERNEL_DIRECTIONAL_PENUMBRA(m_index) scene_data_block.data.directional_penumbra_shadow_kernel[m_index]
+#define SHADOW_KERNEL_DIRECTIONAL_SOFT(m_index) scene_data_block.data.directional_soft_shadow_kernel[m_index]
+#define SHADOW_KERNEL_PENUMBRA(m_index) scene_data_block.data.penumbra_shadow_kernel[m_index]
+#define SHADOW_KERNEL_SOFT(m_index) scene_data_block.data.soft_shadow_kernel[m_index]
+#endif
+
 // Interleaved Gradient Noise
 // https://www.iryoku.com/next-generation-post-processing-in-call-of-duty-advanced-warfare
 float quick_hash(vec2 pos) {
@@ -40,7 +49,7 @@ half sample_directional_pcf_shadow(texture2D shadow, vec2 shadow_pixel_size, vec
 
 	SPEC_CONSTANT_LOOP_ANNOTATION
 	for (uint i = 0; i < sc_directional_soft_shadow_samples(); i++) {
-		avg += textureProj(sampler2DShadow(shadow, shadow_sampler), vec4(pos + shadow_pixel_size * (disk_rotation * scene_data_block.data.directional_soft_shadow_kernel[i].xy), depth, 1.0));
+		avg += textureProj(sampler2DShadow(shadow, shadow_sampler), vec4(pos + shadow_pixel_size * (disk_rotation * SHADOW_KERNEL_DIRECTIONAL_SOFT(i).xy), depth, 1.0));
 	}
 
 	return half(avg * (1.0 / float(sc_directional_soft_shadow_samples())));
@@ -67,7 +76,7 @@ half sample_pcf_shadow(texture2D shadow, vec2 shadow_pixel_size, vec3 coord, flo
 
 	SPEC_CONSTANT_LOOP_ANNOTATION
 	for (uint i = 0; i < sc_soft_shadow_samples(); i++) {
-		avg += textureProj(sampler2DShadow(shadow, shadow_sampler), vec4(pos + shadow_pixel_size * (disk_rotation * scene_data_block.data.soft_shadow_kernel[i].xy), depth, 1.0));
+		avg += textureProj(sampler2DShadow(shadow, shadow_sampler), vec4(pos + shadow_pixel_size * (disk_rotation * SHADOW_KERNEL_SOFT(i).xy), depth, 1.0));
 	}
 
 	return half(avg * (1.0 / float(sc_soft_shadow_samples())));
@@ -94,7 +103,7 @@ half sample_omni_pcf_shadow(texture2D shadow, float blur_scale, vec2 coord, vec4
 
 	SPEC_CONSTANT_LOOP_ANNOTATION
 	for (uint i = 0; i < sc_soft_shadow_samples(); i++) {
-		vec2 offset = offset_scale * (disk_rotation * scene_data_block.data.soft_shadow_kernel[i].xy);
+		vec2 offset = offset_scale * (disk_rotation * SHADOW_KERNEL_SOFT(i).xy);
 		vec2 sample_coord = coord + offset;
 
 		float sample_coord_length_squared = dot(sample_coord, sample_coord);
@@ -138,7 +147,7 @@ half sample_directional_soft_shadow(texture2D shadow, vec3 pssm_coord, vec2 tex_
 
 	SPEC_CONSTANT_LOOP_ANNOTATION
 	for (uint i = 0; i < sc_directional_penumbra_shadow_samples(); i++) {
-		vec2 suv = pssm_coord.xy + (disk_rotation * scene_data_block.data.directional_penumbra_shadow_kernel[i].xy) * tex_scale;
+		vec2 suv = pssm_coord.xy + (disk_rotation * SHADOW_KERNEL_DIRECTIONAL_PENUMBRA(i).xy) * tex_scale;
 		float d = textureLod(sampler2D(shadow, SAMPLER_LINEAR_CLAMP), suv, 0.0).r;
 		if (d > pssm_coord.z) {
 			blocker_average += d;
@@ -162,7 +171,7 @@ half sample_directional_soft_shadow(texture2D shadow, vec3 pssm_coord, vec2 tex_
 
 		SPEC_CONSTANT_LOOP_ANNOTATION
 		for (uint i = 0; i < sc_directional_penumbra_shadow_samples(); i++) {
-			vec2 suv = pssm_coord.xy + (disk_rotation * scene_data_block.data.directional_penumbra_shadow_kernel[i].xy) * tex_scale;
+			vec2 suv = pssm_coord.xy + (disk_rotation * SHADOW_KERNEL_DIRECTIONAL_PENUMBRA(i).xy) * tex_scale;
 			s += textureProj(sampler2DShadow(shadow, shadow_sampler), vec4(suv, pssm_coord.z, 1.0));
 		}
 
@@ -227,7 +236,7 @@ half light_process_omni_shadow(uint idx, vec3 vertex, hvec3 normal, float taa_fr
 
 		SPEC_CONSTANT_LOOP_ANNOTATION
 		for (uint i = 0; i < sc_penumbra_shadow_samples(); i++) {
-			vec2 disk = disk_rotation * scene_data_block.data.penumbra_shadow_kernel[i].xy;
+			vec2 disk = disk_rotation * SHADOW_KERNEL_PENUMBRA(i).xy;
 
 			vec3 pos = local_vert + tangent * disk.x + bitangent * disk.y;
 
@@ -271,7 +280,7 @@ half light_process_omni_shadow(uint idx, vec3 vertex, hvec3 normal, float taa_fr
 
 			SPEC_CONSTANT_LOOP_ANNOTATION
 			for (uint i = 0; i < sc_penumbra_shadow_samples(); i++) {
-				vec2 disk = disk_rotation * scene_data_block.data.penumbra_shadow_kernel[i].xy;
+				vec2 disk = disk_rotation * SHADOW_KERNEL_PENUMBRA(i).xy;
 				vec3 pos = local_vert + tangent * disk.x + bitangent * disk.y;
 
 				pos = normalize(pos);
@@ -366,7 +375,7 @@ half light_process_spot_shadow(uint idx, vec3 vertex, hvec3 normal, vec3 light_r
 
 		SPEC_CONSTANT_LOOP_ANNOTATION
 		for (uint i = 0; i < sc_penumbra_shadow_samples(); i++) {
-			vec2 suv = shadow_uv + (disk_rotation * scene_data_block.data.penumbra_shadow_kernel[i].xy) * uv_size;
+			vec2 suv = shadow_uv + (disk_rotation * SHADOW_KERNEL_PENUMBRA(i).xy) * uv_size;
 			suv = clamp(suv, spot_lights.data[idx].atlas_rect.xy, clamp_max);
 			float d = textureLod(sampler2D(shadow_atlas, SAMPLER_LINEAR_CLAMP), suv, 0.0).r;
 			if (d > splane.z) {
@@ -393,7 +402,7 @@ half light_process_spot_shadow(uint idx, vec3 vertex, hvec3 normal, vec3 light_r
 
 			SPEC_CONSTANT_LOOP_ANNOTATION
 			for (uint i = 0; i < sc_penumbra_shadow_samples(); i++) {
-				vec2 suv = shadow_uv + (disk_rotation * scene_data_block.data.penumbra_shadow_kernel[i].xy) * uv_size;
+				vec2 suv = shadow_uv + (disk_rotation * SHADOW_KERNEL_PENUMBRA(i).xy) * uv_size;
 				suv = clamp(suv, spot_lights.data[idx].atlas_rect.xy, clamp_max);
 				shadow += half(textureProj(sampler2DShadow(shadow_atlas, shadow_sampler), vec4(suv, splane.z, 1.0)));
 			}
@@ -472,7 +481,7 @@ half light_process_area_shadow(uint idx, vec3 vertex, hvec3 normal, float taa_fr
 
 		SPEC_CONSTANT_LOOP_ANNOTATION
 		for (uint i = 0; i < sc_penumbra_shadow_samples(); i++) {
-			vec2 disk = disk_rotation * scene_data_block.data.penumbra_shadow_kernel[i].xy;
+			vec2 disk = disk_rotation * SHADOW_KERNEL_PENUMBRA(i).xy;
 
 			vec3 pos = local_vert + tangent * disk.x + bitangent * disk.y;
 
@@ -512,7 +521,7 @@ half light_process_area_shadow(uint idx, vec3 vertex, hvec3 normal, float taa_fr
 
 			SPEC_CONSTANT_LOOP_ANNOTATION
 			for (uint i = 0; i < sc_penumbra_shadow_samples(); i++) {
-				vec2 disk = disk_rotation * scene_data_block.data.penumbra_shadow_kernel[i].xy;
+				vec2 disk = disk_rotation * SHADOW_KERNEL_PENUMBRA(i).xy;
 				vec3 pos = local_vert + tangent * disk.x + bitangent * disk.y;
 
 				pos = normalize(pos);

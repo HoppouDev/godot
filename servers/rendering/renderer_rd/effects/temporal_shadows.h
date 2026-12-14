@@ -49,10 +49,24 @@ public:
 	static_assert(MAX_SLOTS == 16, "Update MAX_SLOTS in temporal_shadows.glsl too.");
 	static_assert(MAX_TIERS == 4, "Update the tier arrays of scene_forward_clustered_inc.glsl and the slot codes too.");
 
+	// How many shadow samples a tier takes per pixel each frame, relative to the scene shaders. The
+	// accumulation hides the extra noise of fewer samples, at the cost of more frames to converge.
+	enum SampleQuality {
+		SAMPLE_QUALITY_PROJECT, // The soft shadow filter quality of the project.
+		SAMPLE_QUALITY_REDUCED, // One quality level lower, but no lower than Soft Very Low.
+		SAMPLE_QUALITY_MINIMUM, // Soft Very Low.
+		SAMPLE_QUALITY_MAX,
+	};
+
 	struct TierConfig {
 		uint32_t divisor = 1; // Screen pixels per texel along each axis: 1, 2 or 4.
 		uint32_t slot_count = 0;
+		SampleQuality sample_quality = SAMPLE_QUALITY_PROJECT;
 	};
+
+	// The soft shadow filter quality a tier with p_sample_quality uses when the project uses p_project_quality.
+	// It's never higher than the project's, and Hard stays Hard, as it has no noise to accumulate.
+	static RSE::ShadowQuality get_tier_shadow_quality(RSE::ShadowQuality p_project_quality, SampleQuality p_sample_quality);
 
 	enum LightType {
 		LIGHT_TYPE_DIRECTIONAL,
@@ -116,7 +130,7 @@ public:
 
 	struct ProcessParams {
 		RID scene_uniform_buffer;
-		RID resolve_uniform_buffer; // Created with get_resolve_uniform_buffer_size(), one per viewport.
+		RID resolve_uniform_buffer; // Created with get_resolve_uniform_buffer_size(), one per viewport and tier.
 		RID shadow_sampler;
 		RID shadow_atlas;
 		RID directional_shadow_atlas;
@@ -234,12 +248,16 @@ private:
 	TemporalShadowsShaderRD shader;
 	RID shader_version;
 	RID pipelines[MODE_MAX];
-	// The shadow filter quality the mask pipeline was created for.
-	Vector<RD::PipelineSpecializationConstant> mask_specialization;
+	// The mask pipelines, by the sample counts they were created for.
+	struct MaskPipeline {
+		Vector<RD::PipelineSpecializationConstant> specialization;
+		RID pipeline;
+	};
+	LocalVector<MaskPipeline> mask_pipelines;
 
 	// Compiles the shaders the first time they're needed, so projects that don't use temporal shadows don't pay for it.
 	void _ensure_shader();
-	void _update_mask_pipeline(const ProcessParams &p_params);
+	RID _get_mask_pipeline(const ProcessParams &p_params);
 };
 
 } // namespace RendererRD

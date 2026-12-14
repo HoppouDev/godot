@@ -301,6 +301,9 @@ public:
 		return soft_shadow_kernel;
 	}
 
+	// The PCSS (penumbra) and PCF (soft) sample counts of a soft shadow filter quality.
+	static void get_soft_shadow_sample_counts(RSE::ShadowQuality p_quality, int &r_penumbra_samples, int &r_soft_samples);
+
 	_FORCE_INLINE_ int directional_penumbra_shadow_samples_get() const {
 		return directional_penumbra_shadow_samples;
 	}

@@ -158,6 +158,19 @@ directional_lights;
 layout(set = 0, binding = 11) uniform texture2D normal_roughness_buffer;
 layout(rg16f, set = 0, binding = 12) uniform restrict writeonly image2DArray mask_image;
 
+// The scene shaders place the filter samples on a Vogel disk, sample i at the radius sqrt((i + 0.5) / count),
+// which they rotate per pixel. Over many frames, rotating it covers a few rings of the disk, not all of it,
+// so the result would depend on the sample count, very much so for one sample. The mask also offsets the
+// radius randomly, to sqrt((i + jitter) / count), so that the accumulated shadow converges to the same
+// uniform disk filter at any sample count, and tiers can use fewer samples than the scene shaders.
+// The loops are unrolled, so the sines and cosines of the golden angle are constants.
+float shadow_kernel_jitter;
+#define SHADOW_KERNEL_OFFSET(m_index, m_count) vec4(vec2(cos(float(m_index) * 2.4), sin(float(m_index) * 2.4)) * sqrt((float(m_index) + shadow_kernel_jitter) / float(m_count)), 0.0, 0.0)
+#define SHADOW_KERNEL_DIRECTIONAL_PENUMBRA(m_index) SHADOW_KERNEL_OFFSET(m_index, sc_directional_penumbra_shadow_samples())
+#define SHADOW_KERNEL_DIRECTIONAL_SOFT(m_index) SHADOW_KERNEL_OFFSET(m_index, sc_directional_soft_shadow_samples())
+#define SHADOW_KERNEL_PENUMBRA(m_index) SHADOW_KERNEL_OFFSET(m_index, sc_penumbra_shadow_samples())
+#define SHADOW_KERNEL_SOFT(m_index) SHADOW_KERNEL_OFFSET(m_index, sc_soft_shadow_samples())
+
 // The shared shadow code reads these as specialization constants in the scene shaders.
 #define SPEC_CONSTANT_LOOP_ANNOTATION
 #define SAMPLER_LINEAR_CLAMP linear_sampler
@@ -246,6 +259,8 @@ void main() {
 	vec3 vertex = reconstruct_view_pos(pos, depth);
 	// Match the noise of the scene shaders, whose gl_FragCoord is at the pixel center.
 	shadow_noise_pos = vec2(pos) + 0.5;
+	// Independent of the disk's rotation, which uses the same noise at another position.
+	shadow_kernel_jitter = quick_hash(shadow_noise_pos.yx + vec2(float(params.frame) * 7.123456 + 37.0));
 	float frame = float(params.frame);
 	float shadow = 1.0;
 	float blocker_distance = 0.0;

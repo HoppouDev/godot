@@ -41,6 +41,20 @@ using namespace RendererRD;
 #define RB_TEMPORAL_SHADOWS_DEPTH0 SNAME("depth0")
 #define RB_TEMPORAL_SHADOWS_DEPTH1 SNAME("depth1")
 
+RSE::ShadowQuality TemporalShadows::get_tier_shadow_quality(RSE::ShadowQuality p_project_quality, SampleQuality p_sample_quality) {
+	if (p_project_quality <= RSE::SHADOW_QUALITY_SOFT_VERY_LOW) {
+		return p_project_quality;
+	}
+	switch (p_sample_quality) {
+		case SAMPLE_QUALITY_REDUCED:
+			return RSE::ShadowQuality(p_project_quality - 1);
+		case SAMPLE_QUALITY_MINIMUM:
+			return RSE::SHADOW_QUALITY_SOFT_VERY_LOW;
+		default:
+			return p_project_quality;
+	}
+}
+
 float TemporalShadows::get_history_length(float p_time, float p_time_step) {
 	// Without a frame time, such as on the first frame, assume 60 FPS.
 	const float time_step = p_time_step > 0.0 ? p_time_step : 1.0 / 60.0;
@@ -233,14 +247,14 @@ void TemporalShadows::_ensure_shader() {
 	shader.initialize(modes, defines);
 	shader_version = shader.version_create();
 
-	// The mask pipeline depends on the shadow filter quality, see _update_mask_pipeline().
+	// The mask pipelines depend on the shadow filter quality, see _get_mask_pipeline().
 	pipelines[MODE_DEPTH] = RD::get_singleton()->compute_pipeline_create(shader.version_get_shader(shader_version, MODE_DEPTH));
 	pipelines[MODE_RESOLVE] = RD::get_singleton()->compute_pipeline_create(shader.version_get_shader(shader_version, MODE_RESOLVE));
 }
 
-void TemporalShadows::_update_mask_pipeline(const ProcessParams &p_params) {
+RID TemporalShadows::_get_mask_pipeline(const ProcessParams &p_params) {
 	// Like the scene shaders, the sample counts are specialization constants: with them the shadow
-	// loops are unrolled, which halves the cost of the mask.
+	// loops are unrolled, which halves the cost of the mask. Tiers can use different sample counts.
 	Vector<RD::PipelineSpecializationConstant> specialization;
 	const uint32_t values[] = { p_params.use_directional_soft_shadows, p_params.soft_shadow_samples, p_params.penumbra_shadow_samples, p_params.directional_soft_shadow_samples, p_params.directional_penumbra_shadow_samples };
 	for (uint32_t i = 0; i < std_size(values); i++) {
@@ -251,14 +265,25 @@ void TemporalShadows::_update_mask_pipeline(const ProcessParams &p_params) {
 		specialization.push_back(sc);
 	}
 
-	if (pipelines[MODE_MASK].is_valid() && specialization == mask_specialization) {
-		return;
+	for (const MaskPipeline &mask_pipeline : mask_pipelines) {
+		if (mask_pipeline.specialization == specialization) {
+			return mask_pipeline.pipeline;
+		}
 	}
-	if (pipelines[MODE_MASK].is_valid()) {
-		RD::get_singleton()->free_rid(pipelines[MODE_MASK]);
+
+	// A few tiers with a few qualities need few pipelines. More only come from changing the shadow quality
+	// at runtime, so start over then.
+	if (mask_pipelines.size() >= MAX_TIERS * 2) {
+		for (const MaskPipeline &mask_pipeline : mask_pipelines) {
+			RD::get_singleton()->free_rid(mask_pipeline.pipeline);
+		}
+		mask_pipelines.clear();
 	}
-	pipelines[MODE_MASK] = RD::get_singleton()->compute_pipeline_create(shader.version_get_shader(shader_version, MODE_MASK), specialization);
-	mask_specialization = specialization;
+	MaskPipeline mask_pipeline;
+	mask_pipeline.specialization = specialization;
+	mask_pipeline.pipeline = RD::get_singleton()->compute_pipeline_create(shader.version_get_shader(shader_version, MODE_MASK), specialization);
+	mask_pipelines.push_back(mask_pipeline);
+	return mask_pipeline.pipeline;
 }
 
 StringName TemporalShadows::get_tier_scope(uint32_t p_tier) {
@@ -357,7 +382,7 @@ void TemporalShadows::process(Ref<RenderSceneBuffersRD> p_render_buffers, const 
 	RD *rd = RD::get_singleton();
 
 	_ensure_shader();
-	_update_mask_pipeline(p_params);
+	const RID mask_pipeline = _get_mask_pipeline(p_params);
 
 	const Size2i screen_size = p_render_buffers->get_internal_size();
 	// Everything below is in texels of the tier's buffers, except screen_size.
@@ -459,7 +484,7 @@ void TemporalShadows::process(Ref<RenderSceneBuffersRD> p_render_buffers, const 
 				RD::Uniform u_normal_roughness(RD::UNIFORM_TYPE_TEXTURE, 11, p_params.normal_roughness[v]);
 				RD::Uniform u_mask(RD::UNIFORM_TYPE_IMAGE, 12, mask);
 
-				rd->compute_list_bind_compute_pipeline(compute_list, pipelines[MODE_MASK]);
+				rd->compute_list_bind_compute_pipeline(compute_list, mask_pipeline);
 				rd->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(mask_shader, 0, u_scene_data, u_nearest_sampler, u_depth_buffer, u_shadow_sampler, u_linear_sampler, u_shadow_atlas, u_directional_shadow_atlas, u_omni_lights, u_spot_lights, u_area_lights, u_directional_lights, u_normal_roughness, u_mask), 0);
 				rd->compute_list_set_push_constant(compute_list, &push_constant, sizeof(MaskPushConstant));
 				rd->compute_list_dispatch_threads(compute_list, rect.size.width, rect.size.height, 1);

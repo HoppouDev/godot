@@ -1612,8 +1612,8 @@ static Rect2i _get_sphere_screen_rect(const Vector3 &p_center, float p_radius, c
 
 uint32_t RenderForwardClustered::_get_temporal_shadow_tiers(RendererRD::TemporalShadows::TierConfig *r_tiers) const {
 	// 4 lights at full resolution, then 8 at half resolution.
-	r_tiers[0] = { 1, 4 };
-	r_tiers[1] = { 2, 8 };
+	r_tiers[0] = { 1, 4, RendererRD::TemporalShadows::SAMPLE_QUALITY_PROJECT };
+	r_tiers[1] = { 2, 8, RendererRD::TemporalShadows::SAMPLE_QUALITY_PROJECT };
 	return 2;
 }
 
@@ -1925,10 +1925,6 @@ void RenderForwardClustered::_process_temporal_shadows(RenderDataRD *p_render_da
 	// Wrapped to keep the per-frame noise offset in quick_hash() small, where floats are precise.
 	params.frame = ts.frame % 64;
 	params.use_directional_soft_shadows = p_render_data->directional_light_soft_shadows;
-	params.soft_shadow_samples = soft_shadow_samples_get();
-	params.penumbra_shadow_samples = penumbra_shadow_samples_get();
-	params.directional_soft_shadow_samples = directional_soft_shadow_samples_get();
-	params.directional_penumbra_shadow_samples = directional_penumbra_shadow_samples_get();
 
 	bool probe_written = false;
 	for (uint32_t tier = 0; tier < ts.tier_count; tier++) {
@@ -1955,6 +1951,17 @@ void RenderForwardClustered::_process_temporal_shadows(RenderDataRD *p_render_da
 		if (ts.resolve_uniform_buffers[tier].is_null()) {
 			ts.resolve_uniform_buffers[tier] = RD::get_singleton()->uniform_buffer_create(TemporalShadows::get_resolve_uniform_buffer_size());
 		}
+
+		// The filter's radius comes from the light data, so fewer samples cover the same area as the scene
+		// shaders' samples, and the mask's jittered disk makes the accumulated shadow converge to the same result.
+		int penumbra_samples = 0;
+		int soft_samples = 0;
+		get_soft_shadow_sample_counts(TemporalShadows::get_tier_shadow_quality(shadows_quality_get(), tier_config.sample_quality), penumbra_samples, soft_samples);
+		params.penumbra_shadow_samples = penumbra_samples;
+		params.soft_shadow_samples = soft_samples;
+		get_soft_shadow_sample_counts(TemporalShadows::get_tier_shadow_quality(directional_shadow_quality_get(), tier_config.sample_quality), penumbra_samples, soft_samples);
+		params.directional_penumbra_shadow_samples = penumbra_samples;
+		params.directional_soft_shadow_samples = soft_samples;
 
 		params.tier = tier;
 		params.divisor = tier_config.divisor;

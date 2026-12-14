@@ -56,6 +56,37 @@ void get_vogel_disk(float *r_kernel, int p_sample_count) {
 	}
 }
 
+void RendererSceneRenderRD::get_soft_shadow_sample_counts(RSE::ShadowQuality p_quality, int &r_penumbra_samples, int &r_soft_samples) {
+	switch (p_quality) {
+		case RSE::SHADOW_QUALITY_HARD: {
+			r_penumbra_samples = 4;
+			r_soft_samples = 0;
+		} break;
+		case RSE::SHADOW_QUALITY_SOFT_VERY_LOW: {
+			r_penumbra_samples = 4;
+			r_soft_samples = 1;
+		} break;
+		case RSE::SHADOW_QUALITY_SOFT_LOW: {
+			r_penumbra_samples = 8;
+			r_soft_samples = 4;
+		} break;
+		case RSE::SHADOW_QUALITY_SOFT_MEDIUM: {
+			r_penumbra_samples = 12;
+			r_soft_samples = 8;
+		} break;
+		case RSE::SHADOW_QUALITY_SOFT_HIGH: {
+			r_penumbra_samples = 24;
+			r_soft_samples = 16;
+		} break;
+		case RSE::SHADOW_QUALITY_SOFT_ULTRA: {
+			r_penumbra_samples = 32;
+			r_soft_samples = 32;
+		} break;
+		case RSE::SHADOW_QUALITY_MAX:
+			break;
+	}
+}
+
 RID RendererSceneRenderRD::sky_allocate() {
 	return sky.allocate_sky_rid();
 }
@@ -1182,38 +1213,27 @@ void RendererSceneRenderRD::positional_soft_shadow_filter_set_quality(RSE::Shado
 
 		switch (shadows_quality) {
 			case RSE::SHADOW_QUALITY_HARD: {
-				penumbra_shadow_samples = 4;
-				soft_shadow_samples = 0;
 				shadows_quality_radius = 1.0;
 			} break;
 			case RSE::SHADOW_QUALITY_SOFT_VERY_LOW: {
-				penumbra_shadow_samples = 4;
-				soft_shadow_samples = 1;
 				shadows_quality_radius = 1.5;
 			} break;
 			case RSE::SHADOW_QUALITY_SOFT_LOW: {
-				penumbra_shadow_samples = 8;
-				soft_shadow_samples = 4;
 				shadows_quality_radius = 2.0;
 			} break;
 			case RSE::SHADOW_QUALITY_SOFT_MEDIUM: {
-				penumbra_shadow_samples = 12;
-				soft_shadow_samples = 8;
 				shadows_quality_radius = 2.0;
 			} break;
 			case RSE::SHADOW_QUALITY_SOFT_HIGH: {
-				penumbra_shadow_samples = 24;
-				soft_shadow_samples = 16;
 				shadows_quality_radius = 3.0;
 			} break;
 			case RSE::SHADOW_QUALITY_SOFT_ULTRA: {
-				penumbra_shadow_samples = 32;
-				soft_shadow_samples = 32;
 				shadows_quality_radius = 4.0;
 			} break;
 			case RSE::SHADOW_QUALITY_MAX:
 				break;
 		}
+		get_soft_shadow_sample_counts(shadows_quality, penumbra_shadow_samples, soft_shadow_samples);
 		get_vogel_disk(penumbra_shadow_kernel, penumbra_shadow_samples);
 		get_vogel_disk(soft_shadow_kernel, soft_shadow_samples);
 	}
@@ -1229,38 +1249,27 @@ void RendererSceneRenderRD::directional_soft_shadow_filter_set_quality(RSE::Shad
 
 		switch (directional_shadow_quality) {
 			case RSE::SHADOW_QUALITY_HARD: {
-				directional_penumbra_shadow_samples = 4;
-				directional_soft_shadow_samples = 0;
 				directional_shadow_quality_radius = 1.0;
 			} break;
 			case RSE::SHADOW_QUALITY_SOFT_VERY_LOW: {
-				directional_penumbra_shadow_samples = 4;
-				directional_soft_shadow_samples = 1;
 				directional_shadow_quality_radius = 1.5;
 			} break;
 			case RSE::SHADOW_QUALITY_SOFT_LOW: {
-				directional_penumbra_shadow_samples = 8;
-				directional_soft_shadow_samples = 4;
 				directional_shadow_quality_radius = 2.0;
 			} break;
 			case RSE::SHADOW_QUALITY_SOFT_MEDIUM: {
-				directional_penumbra_shadow_samples = 12;
-				directional_soft_shadow_samples = 8;
 				directional_shadow_quality_radius = 2.0;
 			} break;
 			case RSE::SHADOW_QUALITY_SOFT_HIGH: {
-				directional_penumbra_shadow_samples = 24;
-				directional_soft_shadow_samples = 16;
 				directional_shadow_quality_radius = 3.0;
 			} break;
 			case RSE::SHADOW_QUALITY_SOFT_ULTRA: {
-				directional_penumbra_shadow_samples = 32;
-				directional_soft_shadow_samples = 32;
 				directional_shadow_quality_radius = 4.0;
 			} break;
 			case RSE::SHADOW_QUALITY_MAX:
 				break;
 		}
+		get_soft_shadow_sample_counts(directional_shadow_quality, directional_penumbra_shadow_samples, directional_soft_shadow_samples);
 		get_vogel_disk(directional_penumbra_shadow_kernel, directional_penumbra_shadow_samples);
 		get_vogel_disk(directional_soft_shadow_kernel, directional_soft_shadow_samples);
 	}
