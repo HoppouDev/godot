@@ -137,6 +137,9 @@
 		<member name="shadow_reverse_cull_face" type="bool" setter="set_shadow_reverse_cull_face" getter="get_shadow_reverse_cull_face" default="false">
 			If [code]true[/code], reverses the backface culling of the mesh. This can be useful when you have a flat mesh that has a light behind it. If you need to cast a shadow on both sides of the mesh, set the mesh to use double-sided shadows with [constant GeometryInstance3D.SHADOW_CASTING_SETTING_DOUBLE_SIDED].
 		</member>
+		<member name="shadow_temporal_priority" type="float" setter="set_param" getter="get_param" default="1.0">
+			How much this light is preferred for temporal shadows (see [member Viewport.use_temporal_shadows]), which accumulate the shadows of the lights that cast the most light on the visible surfaces. The light's ranking is multiplied by this value: above [code]1.0[/code], it wins slots over larger or brighter lights, and at [code]0.0[/code], its shadow is never accumulated.
+		</member>
 		<member name="shadow_transmittance_bias" type="float" setter="set_param" getter="get_param" default="0.05">
 		</member>
 	</members>
@@ -207,7 +210,10 @@
 		<constant name="PARAM_CONTACT_SHADOW_BLUR" value="21" enum="Param">
 			Constant for accessing [member shadow_contact_shadows_blur].
 		</constant>
-		<constant name="PARAM_MAX" value="22" enum="Param">
+		<constant name="PARAM_TEMPORAL_SHADOW_PRIORITY" value="22" enum="Param">
+			Constant for accessing [member shadow_temporal_priority].
+		</constant>
+		<constant name="PARAM_MAX" value="23" enum="Param">
 			Represents the size of the [enum Param] enum.
 		</constant>
 		<constant name="BAKE_DISABLED" value="0" enum="BakeMode">

@@ -1648,6 +1648,7 @@ bool RenderForwardClustered::_update_temporal_shadow_slots(RenderDataRD *p_rende
 	LocalVector<float> candidate_coverage;
 	LocalVector<float> candidate_brightness;
 	LocalVector<bool> candidate_directional;
+	LocalVector<float> candidate_priority;
 	// The brightest directional and positional lights. The two kinds aren't compared, as their energy
 	// has different units with physical light units.
 	float max_brightness[2] = {};
@@ -1668,7 +1669,9 @@ bool RenderForwardClustered::_update_temporal_shadow_slots(RenderDataRD *p_rende
 				continue;
 			}
 		}
-		if (!light_storage->light_has_shadow(light) || light_storage->light_get_param(light, RSE::LIGHT_PARAM_SHADOW_OPACITY) <= 0.001) {
+		// A priority of 0 keeps the light out of the slots.
+		const float priority = light_storage->light_get_param(light, RSE::LIGHT_PARAM_TEMPORAL_SHADOW_PRIORITY);
+		if (!light_storage->light_has_shadow(light) || light_storage->light_get_param(light, RSE::LIGHT_PARAM_SHADOW_OPACITY) <= 0.001 || priority <= 0.0) {
 			continue;
 		}
 
@@ -1755,6 +1758,7 @@ bool RenderForwardClustered::_update_temporal_shadow_slots(RenderDataRD *p_rende
 
 		// The score needs the brightest light, so it's computed below.
 		candidates.push_back({ light_instance, 0.0 });
+		candidate_priority.push_back(priority);
 		candidate_rects.push_back(rect);
 		candidate_coverage.push_back(coverage);
 		candidate_brightness.push_back(brightness);
@@ -1763,7 +1767,9 @@ bool RenderForwardClustered::_update_temporal_shadow_slots(RenderDataRD *p_rende
 	}
 
 	for (uint32_t i = 0; i < candidates.size(); i++) {
-		candidates[i].score = RendererRD::TemporalShadows::get_score(candidate_coverage[i], candidate_brightness[i], max_brightness[candidate_directional[i]]);
+		// The priority comes after the brightest light is known, so a light's priority doesn't change the
+		// scores of the others.
+		candidates[i].score = RendererRD::TemporalShadows::get_score(candidate_coverage[i], candidate_brightness[i], max_brightness[candidate_directional[i]]) * candidate_priority[i];
 	}
 
 	RID prev_slot_lights[RenderDataRD::MAX_TEMPORAL_SHADOW_SLOTS];
