@@ -28,11 +28,21 @@
 #include "ffx_message.h"
 
 // GODOT BEGINS
-// Fix GCC build
-#ifndef _MSC_VER
-#include <cwchar>
+// Fix GCC build: the SDK relies on these headers without including them. It also uses wcscpy_s() for arrays,
+// which only Windows compilers provide, MinGW included: a function rather than a macro, as this header is
+// included by Godot's own code.
+#if !defined(_MSC_VER) && defined(__cplusplus)
+#include <cstddef>
 #include <cstring>
-#define wcscpy_s wcscpy
+#include <cwchar>
+#endif
+#if !defined(_WIN32) && defined(__cplusplus)
+template <size_t N>
+inline int wcscpy_s(wchar_t (&p_dest)[N], const wchar_t *p_src) {
+	wcsncpy(p_dest, p_src, N - 1);
+	p_dest[N - 1] = L'\0';
+	return 0;
+}
 #ifndef _countof
 #define _countof(a) (sizeof(a) / sizeof(*(a)))
 #endif

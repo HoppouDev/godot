@@ -35,6 +35,7 @@ Files extracted from upstream source:
 Patches:
 
 - `0001-storage-format-fix.patch` ([GH-119342](https://github.com/godotengine/godot/pull/119342))
+- `0002-mingw-build-fixes.patch` (wcscpy_s() and swprintf_s() for MinGW, without leaking a macro into Godot's code)
 
 
 ## angle

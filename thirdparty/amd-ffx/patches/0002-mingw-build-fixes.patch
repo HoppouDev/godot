@@ -1,0 +1,62 @@
+diff --git a/thirdparty/amd-ffx/ffx_interface.h b/thirdparty/amd-ffx/ffx_interface.h
+index 7fe3916296..b355e3156b 100644
+--- a/thirdparty/amd-ffx/ffx_interface.h
++++ b/thirdparty/amd-ffx/ffx_interface.h
+@@ -28,11 +28,21 @@
+ #include "ffx_message.h"
+ 
+ // GODOT BEGINS
+-// Fix GCC build
+-#ifndef _MSC_VER
+-#include <cwchar>
++// Fix GCC build: the SDK relies on these headers without including them. It also uses wcscpy_s() for arrays,
++// which only Windows compilers provide, MinGW included: a function rather than a macro, as this header is
++// included by Godot's own code.
++#if !defined(_MSC_VER) && defined(__cplusplus)
++#include <cstddef>
+ #include <cstring>
+-#define wcscpy_s wcscpy
++#include <cwchar>
++#endif
++#if !defined(_WIN32) && defined(__cplusplus)
++template <size_t N>
++inline int wcscpy_s(wchar_t (&p_dest)[N], const wchar_t *p_src) {
++	wcsncpy(p_dest, p_src, N - 1);
++	p_dest[N - 1] = L'\0';
++	return 0;
++}
+ #ifndef _countof
+ #define _countof(a) (sizeof(a) / sizeof(*(a)))
+ #endif
+diff --git a/thirdparty/amd-ffx/ffx_message.cpp b/thirdparty/amd-ffx/ffx_message.cpp
+index 66755ba19b..efd2997ed9 100644
+--- a/thirdparty/amd-ffx/ffx_message.cpp
++++ b/thirdparty/amd-ffx/ffx_message.cpp
+@@ -32,6 +32,9 @@
+ #define WIN32_LEAN_AND_MEAN
+ #endif
+ #include <windows.h>  // required for OutputDebugString()
++// GODOT BEGINS
++#include <cwchar>
++// GODOT ENDS
+ #endif                // #ifdef _WIN32
+ 
+ static ffxMessageCallback s_messageCallback;
+@@ -52,10 +55,15 @@ void ffxPrintMessage(uint32_t type, const wchar_t* message)
+         // Format the message string
+         wchar_t buffer[512];
+         if (type == FFX_MESSAGE_TYPE_ERROR) {
+-            swprintf_s(buffer, 512, L"FSR_API_DEBUG_ERROR: %ls\n", message);
++            // GODOT BEGINS
++            // MinGW only declares swprintf_s() with its secure API.
++            swprintf(buffer, 512, L"FSR_API_DEBUG_ERROR: %ls\n", message);
++            // GODOT ENDS
+         }
+         else if (type == FFX_MESSAGE_TYPE_WARNING) {
+-            swprintf_s(buffer, 512, L"FSR_API_DEBUG_WARNING: %ls\n", message);
++            // GODOT BEGINS
++            swprintf(buffer, 512, L"FSR_API_DEBUG_WARNING: %ls\n", message);
++            // GODOT ENDS
+         }
+         OutputDebugStringW(buffer);
+     } else {
