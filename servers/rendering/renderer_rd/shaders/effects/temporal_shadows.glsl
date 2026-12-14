@@ -6,12 +6,15 @@
 
 // Accumulates the soft shadows of a few lights over frames, which hides the noise of their filtering.
 // MODE_DEPTH stores the linear depth used to detect disocclusions, MODE_MASK evaluates the noisy shadow
-// of one light, and MODE_RESOLVE blends that shadow into the light's history.
+// of one light, MODE_MOMENTS_H and MODE_MOMENTS_V measure the mean and spread of that shadow around each
+// pixel, and MODE_RESOLVE blends the shadow into the light's history.
 
 #define M_PI 3.14159265359
 #define MAX_VIEWS 2
 
 #define GROUP_SIZE 8
+// Marks the tiles whose shadow varies, see the mask pass. The bits of any shadow are below it.
+#define TILE_VARIES 0xFFFFFFFFu
 // The resolve reads a 5x5 neighborhood, so each group also loads a 2 texel border.
 #define TILE_BORDER 2
 #define TILE_SIZE (GROUP_SIZE + TILE_BORDER * 2)
@@ -59,7 +62,7 @@ layout(push_constant, std430) uniform Params {
 	uint pad;
 #endif
 
-#ifdef MODE_RESOLVE
+#if defined(MODE_RESOLVE) || defined(MODE_MOMENTS_H) || defined(MODE_MOMENTS_V)
 	ivec4 prev_rect; // Offset and size of the rect the history was written to last frame.
 	uint flags;
 	uint slot;
@@ -157,6 +160,8 @@ directional_lights;
 
 layout(set = 0, binding = 11) uniform texture2D normal_roughness_buffer;
 layout(rg16f, set = 0, binding = 12) uniform restrict writeonly image2DArray mask_image;
+// Per tile of the group size, the bits of the shadow if it's the same over the tile, or TILE_VARIES.
+layout(r32ui, set = 0, binding = 13) uniform restrict writeonly uimage2DArray tile_image;
 
 // The scene shaders place the filter samples on a Vogel disk, sample i at the radius sqrt((i + 0.5) / count),
 // which they rotate per pixel. Over many frames, rotating it covers a few rings of the disk, not all of it,
@@ -186,6 +191,8 @@ layout(constant_id = 1) const uint soft_shadow_samples = 0;
 layout(constant_id = 2) const uint penumbra_shadow_samples = 0;
 layout(constant_id = 3) const uint directional_soft_shadow_samples = 0;
 layout(constant_id = 4) const uint directional_penumbra_shadow_samples = 0;
+// Whether to write the tiles, which only the penumbra moments use.
+layout(constant_id = 5) const bool classify_tiles = false;
 
 bool sc_use_directional_soft_shadows() {
 	return use_directional_soft_shadows != 0;
@@ -242,18 +249,13 @@ vec3 compute_geometric_normal(ivec2 p_pos, float p_depth, vec3 p_view_pos) {
 	return dot(normal, p_view_pos) > 0.0 ? -normal : normal;
 }
 
-void main() {
-	if (any(greaterThanEqual(gl_GlobalInvocationID.xy, uvec2(params.rect_size)))) {
-		return;
-	}
-	ivec2 texel = params.rect_offset + ivec2(gl_GlobalInvocationID.xy);
-	ivec3 out_pos = ivec3(texel, params.view);
-	ivec2 pos = texel_to_screen(texel);
+// The light's shadow at texel p_texel of the tier, and the distance to the blocker.
+vec2 evaluate_shadow(ivec2 p_texel) {
+	ivec2 pos = texel_to_screen(p_texel);
 
 	float depth = read_depth(pos);
 	if (depth == 0.0) {
-		imageStore(mask_image, out_pos, vec4(1.0, 0.0, 0.0, 0.0));
-		return;
+		return vec2(1.0, 0.0);
 	}
 
 	vec3 vertex = reconstruct_view_pos(pos, depth);
@@ -295,20 +297,52 @@ void main() {
 		}
 	}
 
-	imageStore(mask_image, out_pos, vec4(shadow, blocker_distance, 0.0, 0.0));
+	return vec2(shadow, blocker_distance);
+}
+
+// Range of the shadow over the group, as the bits of non-negative floats, which sort like the floats.
+shared uint group_shadow_min;
+shared uint group_shadow_max;
+
+void main() {
+	// Classifying the tile makes the group wait for its slowest invocation, which costs more than it saves
+	// without the penumbra moments, so it's a specialization constant.
+	if (classify_tiles) {
+		if (gl_LocalInvocationIndex == 0) {
+			group_shadow_min = 0xFFFFFFFF;
+			group_shadow_max = 0;
+		}
+		barrier();
+	}
+
+	bool in_rect = all(lessThan(gl_GlobalInvocationID.xy, uvec2(params.rect_size)));
+	if (in_rect) {
+		ivec2 texel = params.rect_offset + ivec2(gl_GlobalInvocationID.xy);
+		vec2 shadow = evaluate_shadow(texel);
+		imageStore(mask_image, ivec3(texel, params.view), vec4(shadow, 0.0, 0.0));
+		if (classify_tiles) {
+			atomicMin(group_shadow_min, floatBitsToUint(shadow.x));
+			atomicMax(group_shadow_max, floatBitsToUint(shadow.x));
+		}
+	}
+
+	if (!classify_tiles) {
+		return;
+	}
+	barrier();
+
+	// Classifies the group's tile for the penumbra moments, like AMD's shadow denoiser: most tiles are fully
+	// lit or fully shadowed, where there's nothing to filter. Every tile of the light's rect is written, so
+	// the tiles need no clearing between lights.
+	if (gl_LocalInvocationIndex == 0) {
+		bool uniform_tile = uintBitsToFloat(group_shadow_max) - uintBitsToFloat(group_shadow_min) < 0.001;
+		imageStore(tile_image, ivec3(gl_WorkGroupID.xy, params.view), uvec4(uniform_tile ? group_shadow_max : TILE_VARIES));
+	}
 }
 
 #endif // MODE_MASK
 
-#ifdef MODE_RESOLVE
-
-layout(set = 0, binding = 3) uniform texture2DArray mask_texture;
-layout(set = 0, binding = 4) uniform texture2DArray linear_depth_texture;
-layout(set = 0, binding = 5) uniform texture2DArray prev_linear_depth_texture;
-layout(set = 0, binding = 6) uniform texture2D normal_roughness_buffer;
-layout(set = 0, binding = 7) uniform texture2D velocity_buffer;
-layout(set = 0, binding = 8) uniform texture2DArray prev_history_texture;
-layout(rg16f, set = 0, binding = 9) uniform restrict writeonly image2DArray history_image;
+#if defined(MODE_RESOLVE) || defined(MODE_MOMENTS_H) || defined(MODE_MOMENTS_V)
 
 layout(set = 0, binding = 10, std140) uniform ResolveData {
 	mat4 view_to_prev_view;
@@ -322,8 +356,233 @@ layout(set = 0, binding = 10, std140) uniform ResolveData {
 	float max_history_length_moving;
 	float max_history_length_shadow_moved;
 	float pad;
+	// For penumbra lights, x is the size of a positional light or the tangent of a directional light's
+	// angular radius, and y is 1 for directional lights. x is 0 for lights without a penumbra.
+	vec4 light_size[MAX_SLOTS];
 }
 resolve_data;
+
+// The tiles written by the mask pass, one per group, see TILE_VARIES.
+layout(set = 0, binding = 12) uniform utexture2DArray tile_texture;
+
+// Whether the tiles within p_extent tiles of the group's tile all have the same shadow, ignoring those
+// outside the light's rect. Returns the shadow's bits in r_shadow_bits.
+bool are_tiles_uniform(ivec2 p_extent, out uint r_shadow_bits) {
+	ivec2 tile_count = (params.rect_size + GROUP_SIZE - 1) / GROUP_SIZE;
+	ivec2 tile = ivec2(gl_WorkGroupID.xy);
+	r_shadow_bits = texelFetch(usampler2DArray(tile_texture, nearest_sampler), ivec3(tile, params.view), 0).r;
+	if (r_shadow_bits == TILE_VARIES) {
+		return false;
+	}
+	for (int y = -p_extent.y; y <= p_extent.y; y++) {
+		for (int x = -p_extent.x; x <= p_extent.x; x++) {
+			ivec2 neighbor = tile + ivec2(x, y);
+			if (all(greaterThanEqual(neighbor, ivec2(0))) && all(lessThan(neighbor, tile_count)) && texelFetch(usampler2DArray(tile_texture, nearest_sampler), ivec3(neighbor, params.view), 0).r != r_shadow_bits) {
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+#endif
+
+#if defined(MODE_MOMENTS_H) || defined(MODE_MOMENTS_V)
+
+// The moments are measured over the penumbra around each pixel, like NVIDIA's shadow denoiser sizes its
+// blur: small around contact shadows, which keeps them sharp, and large in wide penumbrae, where more
+// pixels give better statistics. They're measured in two separable passes.
+#define MOMENTS_RADIUS 8
+// Around lights without a penumbra size, a 5x5 neighborhood.
+#define MOMENTS_DEFAULT_RADIUS 2.0
+#define ROW_SIZE (GROUP_SIZE + MOMENTS_RADIUS * 2)
+
+layout(set = 0, binding = 4) uniform texture2DArray linear_depth_texture;
+
+shared float row_depth[GROUP_SIZE * ROW_SIZE];
+
+bool is_in_rect(ivec2 p_pos) {
+	return all(greaterThanEqual(p_pos, params.rect_offset)) && all(lessThan(p_pos, params.rect_offset + params.rect_size));
+}
+
+// The texel loaded at index p_index of a group's rows, which extend MOMENTS_RADIUS texels before and after
+// the group along the pass's axis, and the index of the row data in shared memory. Consecutive indices
+// load consecutive texels of a screen row, so the loads coalesce in both passes.
+ivec2 get_row_pos(uint p_index, out uint r_shared_index) {
+	ivec2 group_origin = params.rect_offset + ivec2(gl_WorkGroupID.xy) * GROUP_SIZE;
+#ifdef MODE_MOMENTS_H
+	ivec2 offset = ivec2(int(p_index % ROW_SIZE) - MOMENTS_RADIUS, int(p_index / ROW_SIZE));
+	r_shared_index = p_index;
+#else
+	ivec2 offset = ivec2(int(p_index % GROUP_SIZE), int(p_index / GROUP_SIZE) - MOMENTS_RADIUS);
+	// Stored column by column, so a column of the group is a row of the shared data.
+	r_shared_index = uint(offset.x) * ROW_SIZE + uint(offset.y + MOMENTS_RADIUS);
+#endif
+	return group_origin + offset;
+}
+
+// The normals are left out: within a penumbra, depth alone separates the surfaces well enough, and
+// loading them costs more than the rest of the pass.
+float load_depth(ivec2 p_pos) {
+	return texelFetch(sampler2DArray(linear_depth_texture, nearest_sampler), ivec3(p_pos, params.view), 0).r;
+}
+
+bool is_same_depth(float p_depth, float p_center_depth) {
+	return p_depth > 0.0 && abs(p_depth - p_center_depth) < 0.05 * p_center_depth;
+}
+
+#endif
+
+#ifdef MODE_MOMENTS_H
+
+layout(set = 0, binding = 3) uniform texture2DArray mask_texture;
+// Mean and mean square of the shadow along the row, and the radius they were measured over.
+layout(rgba16f, set = 0, binding = 11) uniform restrict writeonly image2DArray moments_h_image;
+
+shared vec2 row_shadow[GROUP_SIZE * ROW_SIZE]; // Shadow and blocker distance.
+
+// The penumbra radius at p_pos in texels, from the distance to the nearest blocker, with the formulas of
+// NVIDIA's shadow denoiser.
+float get_penumbra_radius(ivec2 p_pos, float p_blocker_distance) {
+	vec4 light_size = resolve_data.light_size[params.slot];
+	if (light_size.x <= 0.0) {
+		return MOMENTS_DEFAULT_RADIUS;
+	}
+	if (p_blocker_distance <= 0.0) {
+		return 1.0;
+	}
+	ivec2 screen_pos = texel_to_screen(p_pos);
+	vec3 vertex = reconstruct_view_pos(screen_pos, read_depth(screen_pos));
+	float radius;
+	if (light_size.y > 0.0) {
+		radius = p_blocker_distance * light_size.x;
+	} else {
+		float light_distance = distance(resolve_data.light_position[params.slot].xyz, vertex);
+		radius = 0.5 * light_size.x * p_blocker_distance / max(light_distance - p_blocker_distance, 0.001);
+	}
+	// From view units to texels of this tier.
+	float pixels_per_unit = scene_data_block.data.projection_matrix_view[params.view][1][1] * 0.5 * float(params.screen_size.y) / max(-vertex.z, 0.0001);
+	return clamp(radius * pixels_per_unit / float(params.scale), 1.0, float(MOMENTS_RADIUS));
+}
+
+void main() {
+	// Where the rows reach only tiles with the same shadow, there's nothing to filter. The condition is the
+	// same for the whole group, which returns before any barrier.
+	uint shadow_bits;
+	if (are_tiles_uniform(ivec2(1, 0), shadow_bits)) {
+		if (all(lessThan(gl_GlobalInvocationID.xy, uvec2(params.rect_size)))) {
+			float shadow = uintBitsToFloat(shadow_bits);
+			imageStore(moments_h_image, ivec3(params.rect_offset + ivec2(gl_GlobalInvocationID.xy), params.view), vec4(shadow, shadow * shadow, 1.0, 0.0));
+		}
+		return;
+	}
+
+	for (uint i = gl_LocalInvocationIndex; i < GROUP_SIZE * ROW_SIZE; i += GROUP_SIZE * GROUP_SIZE) {
+		uint shared_index;
+		ivec2 pos = get_row_pos(i, shared_index);
+		// A negative shadow marks the texels outside the light's rect, which aren't measured.
+		vec2 shadow = is_in_rect(pos) ? texelFetch(sampler2DArray(mask_texture, nearest_sampler), ivec3(pos, params.view), 0).rg : vec2(-1.0, 0.0);
+		row_shadow[shared_index] = shadow;
+		row_depth[shared_index] = shadow.x >= 0.0 ? load_depth(pos) : 0.0;
+	}
+	barrier();
+
+	if (any(greaterThanEqual(gl_GlobalInvocationID.xy, uvec2(params.rect_size)))) {
+		return;
+	}
+	ivec2 pos = params.rect_offset + ivec2(gl_GlobalInvocationID.xy);
+	uint center = gl_LocalInvocationID.y * ROW_SIZE + gl_LocalInvocationID.x + MOMENTS_RADIUS;
+	vec2 center_shadow = row_shadow[center];
+
+	float center_depth = row_depth[center];
+	float radius = get_penumbra_radius(pos, center_shadow.y);
+	int radius_texels = int(radius + 0.5);
+	float count = 0.0;
+	float moment1 = 0.0;
+	float moment2 = 0.0;
+	for (int x = -MOMENTS_RADIUS; x <= MOMENTS_RADIUS; x++) {
+		uint i = uint(int(center) + x);
+		if (abs(x) <= radius_texels && row_shadow[i].x >= 0.0 && is_same_depth(row_depth[i], center_depth)) {
+			float shadow = row_shadow[i].x;
+			count += 1.0;
+			moment1 += shadow;
+			moment2 += shadow * shadow;
+		}
+	}
+	// The center is on its own surface unless it's the sky.
+	count = max(count, 1.0);
+	imageStore(moments_h_image, ivec3(pos, params.view), vec4(moment1 / count, moment2 / count, radius, 0.0));
+}
+
+#endif // MODE_MOMENTS_H
+
+#ifdef MODE_MOMENTS_V
+
+layout(set = 0, binding = 3) uniform texture2DArray moments_h_texture;
+// Mean and mean square of the shadow around each pixel.
+layout(rg16f, set = 0, binding = 11) uniform restrict writeonly image2DArray moments_image;
+
+shared vec4 row_moments[GROUP_SIZE * ROW_SIZE];
+
+void main() {
+	// The columns reach the rows of the tiles above and below, which themselves reach the tiles beside them.
+	uint shadow_bits;
+	if (are_tiles_uniform(ivec2(1, 1), shadow_bits)) {
+		if (all(lessThan(gl_GlobalInvocationID.xy, uvec2(params.rect_size)))) {
+			float shadow = uintBitsToFloat(shadow_bits);
+			imageStore(moments_image, ivec3(params.rect_offset + ivec2(gl_GlobalInvocationID.xy), params.view), vec4(shadow, shadow * shadow, 0.0, 0.0));
+		}
+		return;
+	}
+
+	for (uint i = gl_LocalInvocationIndex; i < GROUP_SIZE * ROW_SIZE; i += GROUP_SIZE * GROUP_SIZE) {
+		uint shared_index;
+		ivec2 pos = get_row_pos(i, shared_index);
+		vec4 moments = is_in_rect(pos) ? texelFetch(sampler2DArray(moments_h_texture, nearest_sampler), ivec3(pos, params.view), 0) : vec4(-1.0);
+		row_moments[shared_index] = moments;
+		row_depth[shared_index] = moments.x >= 0.0 ? load_depth(pos) : 0.0;
+	}
+	barrier();
+
+	if (any(greaterThanEqual(gl_GlobalInvocationID.xy, uvec2(params.rect_size)))) {
+		return;
+	}
+	ivec2 pos = params.rect_offset + ivec2(gl_GlobalInvocationID.xy);
+	// The vertical pass runs over the transposed group, so the row index is along the column.
+	uint center = gl_LocalInvocationID.x * ROW_SIZE + gl_LocalInvocationID.y + MOMENTS_RADIUS;
+	vec4 center_moments = row_moments[center];
+
+	float center_depth = row_depth[center];
+	int radius_texels = int(center_moments.z + 0.5);
+	float count = 0.0;
+	vec2 moments = vec2(0.0);
+	for (int y = -MOMENTS_RADIUS; y <= MOMENTS_RADIUS; y++) {
+		uint i = uint(int(center) + y);
+		if (abs(y) <= radius_texels && row_moments[i].x >= 0.0 && is_same_depth(row_depth[i], center_depth)) {
+			count += 1.0;
+			moments += row_moments[i].xy;
+		}
+	}
+	count = max(count, 1.0);
+	imageStore(moments_image, ivec3(pos, params.view), vec4(moments / count, 0.0, 0.0));
+}
+
+#endif // MODE_MOMENTS_V
+
+#ifdef MODE_RESOLVE
+
+layout(set = 0, binding = 3) uniform texture2DArray mask_texture;
+layout(set = 0, binding = 4) uniform texture2DArray linear_depth_texture;
+layout(set = 0, binding = 5) uniform texture2DArray prev_linear_depth_texture;
+layout(set = 0, binding = 6) uniform texture2D normal_roughness_buffer;
+layout(set = 0, binding = 7) uniform texture2D velocity_buffer;
+layout(set = 0, binding = 8) uniform texture2DArray prev_history_texture;
+layout(rg16f, set = 0, binding = 9) uniform restrict writeonly image2DArray history_image;
+// Whether the tier measures the moments over the penumbra, see MODE_MOMENTS_H. Without them, the
+// statistics come from a 5x5 neighborhood, and the tiles aren't classified.
+layout(constant_id = 0) const bool use_penumbra_moments = false;
+// Mean and mean square of the shadow over the penumbra around each pixel, see MODE_MOMENTS_V.
+layout(set = 0, binding = 11) uniform texture2DArray moments_texture;
 
 shared vec4 tile_normal_depth[TILE_SIZE * TILE_SIZE];
 shared vec2 tile_shadow[TILE_SIZE * TILE_SIZE]; // Shadow and blocker distance.
@@ -450,6 +709,17 @@ void load_tile_normal_depth() {
 }
 
 void main() {
+	// Where the group's neighborhood only reaches tiles with the same shadow, the filter below would return
+	// that shadow, and the history wouldn't change it. The whole group returns before any barrier.
+	uint shadow_bits;
+	// The tiles are only classified for the penumbra moments.
+	if (use_penumbra_moments && are_tiles_uniform(ivec2(1, 1), shadow_bits)) {
+		if (all(lessThan(gl_GlobalInvocationID.xy, uvec2(params.rect_size)))) {
+			imageStore(history_image, ivec3(params.rect_offset + ivec2(gl_GlobalInvocationID.xy), params.layer), vec4(uintBitsToFloat(shadow_bits), resolve_data.max_history_length, 0.0, 0.0));
+		}
+		return;
+	}
+
 	if (gl_LocalInvocationIndex == 0) {
 		tile_shadow_min = 0xFFFFFFFF;
 		tile_shadow_max = 0;
@@ -488,10 +758,6 @@ void main() {
 	}
 	float center_shadow = tile_shadow[center].x;
 
-	// Mean and deviation of the noisy shadow over the neighbors on the same surface.
-	float weight_sum = 0.0;
-	float moment1 = 0.0;
-	float moment2 = 0.0;
 	// Pixels next to the shadow's edge only see the receiver's own surface, so use the largest blocker
 	// distance around the pixel rather than the average.
 	float blocker_distance = 0.0;
@@ -500,6 +766,11 @@ void main() {
 	float depth_slope = 0.0;
 	float shadow_min = 1.0;
 	float shadow_max = 0.0;
+	// Mean and deviation of the noisy shadow over the neighbors on the same surface, for tiers that don't
+	// measure them over the penumbra.
+	float weight_sum = 0.0;
+	float moment1 = 0.0;
+	float moment2 = 0.0;
 	for (int y = -TILE_BORDER; y <= TILE_BORDER; y++) {
 		for (int x = -TILE_BORDER; x <= TILE_BORDER; x++) {
 			uint i = uint(int(center) + y * TILE_SIZE + x);
@@ -509,25 +780,29 @@ void main() {
 				if (abs(x) + abs(y) == 1) {
 					depth_slope = max(depth_slope, abs(normal_depth.w - center_depth));
 				}
-				weight_sum += 1.0;
-				moment1 += s.x;
-				moment2 += s.x * s.x;
 				shadow_min = min(shadow_min, s.x);
 				shadow_max = max(shadow_max, s.x);
 				blocker_distance = max(blocker_distance, s.y);
+				weight_sum += 1.0;
+				moment1 += s.x;
+				moment2 += s.x * s.x;
 			}
 		}
 	}
-	// The center always passes its own test, so weight_sum is at least 1.
-	float mean = moment1 / weight_sum;
-	float deviation = sqrt(max(moment2 / weight_sum - mean * mean, 0.0));
-
 	// Where the neighbors all agree, which is the case for most fully lit and fully shadowed pixels, the
-	// clamp below leaves nothing of the history, so skip reading it.
+	// clamp below leaves nothing of the history, so skip reading it. The center always passes its own test.
 	if (shadow_max - shadow_min < 0.001) {
-		imageStore(history_image, out_pos, vec4(mean, resolve_data.max_history_length, 0.0, 0.0));
+		imageStore(history_image, out_pos, vec4(shadow_min, resolve_data.max_history_length, 0.0, 0.0));
 		return;
 	}
+
+	// The center always passes its own test, so weight_sum is at least 1.
+	vec2 moments = vec2(moment1, moment2) / weight_sum;
+	if (use_penumbra_moments) {
+		moments = texelFetch(sampler2DArray(moments_texture, nearest_sampler), ivec3(pos, params.view), 0).rg;
+	}
+	float mean = moments.x;
+	float deviation = sqrt(max(moments.y - mean * mean, 0.0));
 
 	// Godot's motion vectors point from the current to the previous position, in UV units.
 	vec2 velocity = texelFetch(sampler2D(velocity_buffer, nearest_sampler), screen_pos, 0).xy;
@@ -588,7 +863,7 @@ void main() {
 
 	// Clamping the history to the shadow values around the pixel removes ghosting. Shadows that are fully
 	// lit or fully dark have no deviation there, so they follow moving shadows at once.
-	float clip_scale = moving ? 1.0 : 1.5;
+	float clip_scale = moving ? 0.5 : 0.75;
 	float clipped_history = clamp(history, mean - clip_scale * deviation, mean + clip_scale * deviation);
 	if (abs(history - clipped_history) > max(0.5 * deviation, 0.04)) {
 		// The shadow changed, follow the new value quickly.

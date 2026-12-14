@@ -1861,11 +1861,14 @@ void RenderForwardClustered::_process_temporal_shadows(RenderDataRD *p_render_da
 			const Vector3 prev_direction = world_to_view.basis.xform(prev_light_transform.basis.get_column(2)).normalized();
 			slot.light_position = Vector4(direction.x, direction.y, direction.z, 0.0);
 			slot.prev_light_position = Vector4(prev_direction.x, prev_direction.y, prev_direction.z, 0.0);
+			// The size of a directional light is its angular diameter, in degrees.
+			slot.penumbra_light_size = Math::tan(Math::deg_to_rad(light_storage->light_get_param(light_storage->light_instance_get_base_light(ts.slot_lights[s]), RSE::LIGHT_PARAM_SIZE)) * 0.5);
 		} else {
 			const Vector3 position = world_to_view.xform(light_transform.origin);
 			const Vector3 prev_position = world_to_view.xform(prev_light_transform.origin);
 			slot.light_position = Vector4(position.x, position.y, position.z, 1.0);
 			slot.prev_light_position = Vector4(prev_position.x, prev_position.y, prev_position.z, 1.0);
+			slot.penumbra_light_size = light_storage->light_get_param(light_storage->light_instance_get_base_light(ts.slot_lights[s]), RSE::LIGHT_PARAM_SIZE);
 		}
 
 		switch (light_type) {
@@ -1942,7 +1945,7 @@ void RenderForwardClustered::_process_temporal_shadows(RenderDataRD *p_render_da
 			capacity *= 2;
 		}
 		ts.slot_capacity[tier] = MIN(MAX(ts.slot_capacity[tier], capacity), tier_config.slot_count);
-		if (temporal_shadows->ensure_buffers(rb, tier, tier_config.divisor, ts.slot_capacity[tier])) {
+		if (temporal_shadows->ensure_buffers(rb, tier, tier_config.divisor, ts.slot_capacity[tier], tier_config.use_penumbra_moments)) {
 			for (uint32_t i = 0; i < slot_count; i++) {
 				slots[tier][i].reset = true;
 			}
@@ -1965,6 +1968,7 @@ void RenderForwardClustered::_process_temporal_shadows(RenderDataRD *p_render_da
 
 		params.tier = tier;
 		params.divisor = tier_config.divisor;
+		params.use_penumbra_moments = tier_config.use_penumbra_moments;
 		// The first tier processed writes the probe, whatever its resolution.
 		params.write_probe = !probe_written && TemporalShadows::can_write_probe(TemporalShadows::get_tier_size(tier_config.divisor, rb->get_internal_size()));
 		probe_written = probe_written || params.write_probe;

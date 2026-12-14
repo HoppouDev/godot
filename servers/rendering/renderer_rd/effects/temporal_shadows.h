@@ -62,6 +62,10 @@ public:
 		uint32_t divisor = 1; // Screen pixels per texel along each axis: 1, 2 or 4.
 		uint32_t slot_count = 0;
 		SampleQuality sample_quality = SAMPLE_QUALITY_PROJECT;
+		// Measures the spread of the shadow over the penumbra around each pixel instead of a 5x5 neighborhood,
+		// like NVIDIA's shadow denoiser. It follows moving shadows more closely and hides the noise of the
+		// first frames better, but its two extra passes cost about as much as the rest for each light.
+		bool use_penumbra_moments = false;
 	};
 
 	// The soft shadow filter quality a tier with p_sample_quality uses when the project uses p_project_quality.
@@ -126,6 +130,9 @@ public:
 		// In the current view space. For directional lights, w is 0 and xyz is the direction to the light.
 		Vector4 light_position;
 		Vector4 prev_light_position;
+		// Sizes the penumbra: the size of a positional light, or the tangent of a directional light's angular
+		// radius. 0 for lights without a penumbra, whose shadows only use filtering.
+		float penumbra_light_size = 0.0;
 	};
 
 	struct ProcessParams {
@@ -145,6 +152,7 @@ public:
 
 		uint32_t tier = 0; // Selects the tier's buffers.
 		uint32_t divisor = 1; // The tier's resolution divisor.
+		bool use_penumbra_moments = false;
 		bool write_probe = false; // Whether this tier's depth pass writes the probe points.
 		const Slot *slots = nullptr;
 		uint32_t slot_count = 0;
@@ -175,9 +183,10 @@ public:
 	// The render buffers scope of the buffers of tier p_tier.
 	static StringName get_tier_scope(uint32_t p_tier);
 
-	// Allocates the buffers of tier p_tier, with a resolution divisor of p_divisor, for p_slot_capacity slots.
+	// Allocates the buffers of tier p_tier, with a resolution divisor of p_divisor, for p_slot_capacity slots,
+	// and those of the penumbra moments if the tier uses them.
 	// Returns true if they were (re)allocated, which leaves the history undefined.
-	bool ensure_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, uint32_t p_tier, uint32_t p_divisor, uint32_t p_slot_capacity);
+	bool ensure_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, uint32_t p_tier, uint32_t p_divisor, uint32_t p_slot_capacity, bool p_use_penumbra_moments);
 	void process(Ref<RenderSceneBuffersRD> p_render_buffers, const ProcessParams &p_params);
 
 	static uint32_t get_resolve_uniform_buffer_size();
@@ -197,6 +206,8 @@ private:
 		MODE_DEPTH,
 		MODE_MASK,
 		MODE_RESOLVE,
+		MODE_MOMENTS_H,
+		MODE_MOMENTS_V,
 		MODE_MAX,
 	};
 
@@ -237,6 +248,7 @@ private:
 		float max_history_length_moving;
 		float max_history_length_shadow_moved;
 		float pad;
+		float light_size[MAX_SLOTS][4];
 	};
 
 	enum ResolveFlags {
@@ -248,6 +260,8 @@ private:
 	TemporalShadowsShaderRD shader;
 	RID shader_version;
 	RID pipelines[MODE_MAX];
+	// The resolve without and with the penumbra moments, see TierConfig::use_penumbra_moments.
+	RID resolve_pipelines[2];
 	// The mask pipelines, by the sample counts they were created for.
 	struct MaskPipeline {
 		Vector<RD::PipelineSpecializationConstant> specialization;

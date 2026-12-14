@@ -40,6 +40,9 @@ using namespace RendererRD;
 #define RB_TEMPORAL_SHADOWS_HISTORY1 SNAME("history1")
 #define RB_TEMPORAL_SHADOWS_DEPTH0 SNAME("depth0")
 #define RB_TEMPORAL_SHADOWS_DEPTH1 SNAME("depth1")
+#define RB_TEMPORAL_SHADOWS_MOMENTS_H SNAME("moments_h")
+#define RB_TEMPORAL_SHADOWS_MOMENTS SNAME("moments")
+#define RB_TEMPORAL_SHADOWS_TILES SNAME("tiles")
 
 RSE::ShadowQuality TemporalShadows::get_tier_shadow_quality(RSE::ShadowQuality p_project_quality, SampleQuality p_sample_quality) {
 	if (p_project_quality <= RSE::SHADOW_QUALITY_SOFT_VERY_LOW) {
@@ -244,12 +247,24 @@ void TemporalShadows::_ensure_shader() {
 	modes.push_back("\n#define MODE_DEPTH\n");
 	modes.push_back("\n#define MODE_MASK\n");
 	modes.push_back("\n#define MODE_RESOLVE\n");
+	modes.push_back("\n#define MODE_MOMENTS_H\n");
+	modes.push_back("\n#define MODE_MOMENTS_V\n");
 	shader.initialize(modes, defines);
 	shader_version = shader.version_create();
 
 	// The mask pipelines depend on the shadow filter quality, see _get_mask_pipeline().
 	pipelines[MODE_DEPTH] = RD::get_singleton()->compute_pipeline_create(shader.version_get_shader(shader_version, MODE_DEPTH));
-	pipelines[MODE_RESOLVE] = RD::get_singleton()->compute_pipeline_create(shader.version_get_shader(shader_version, MODE_RESOLVE));
+	for (int i = 0; i < 2; i++) {
+		RD::PipelineSpecializationConstant use_penumbra_moments;
+		use_penumbra_moments.type = RD::PIPELINE_SPECIALIZATION_CONSTANT_TYPE_BOOL;
+		use_penumbra_moments.constant_id = 0;
+		use_penumbra_moments.bool_value = i == 1;
+		Vector<RD::PipelineSpecializationConstant> specialization;
+		specialization.push_back(use_penumbra_moments);
+		resolve_pipelines[i] = RD::get_singleton()->compute_pipeline_create(shader.version_get_shader(shader_version, MODE_RESOLVE), specialization);
+	}
+	pipelines[MODE_MOMENTS_H] = RD::get_singleton()->compute_pipeline_create(shader.version_get_shader(shader_version, MODE_MOMENTS_H));
+	pipelines[MODE_MOMENTS_V] = RD::get_singleton()->compute_pipeline_create(shader.version_get_shader(shader_version, MODE_MOMENTS_V));
 }
 
 RID TemporalShadows::_get_mask_pipeline(const ProcessParams &p_params) {
@@ -264,6 +279,11 @@ RID TemporalShadows::_get_mask_pipeline(const ProcessParams &p_params) {
 		sc.int_value = values[i];
 		specialization.push_back(sc);
 	}
+	RD::PipelineSpecializationConstant classify_tiles;
+	classify_tiles.type = RD::PIPELINE_SPECIALIZATION_CONSTANT_TYPE_BOOL;
+	classify_tiles.constant_id = std_size(values);
+	classify_tiles.bool_value = p_params.use_penumbra_moments;
+	specialization.push_back(classify_tiles);
 
 	for (const MaskPipeline &mask_pipeline : mask_pipelines) {
 		if (mask_pipeline.specialization == specialization) {
@@ -310,7 +330,7 @@ Rect2i TemporalShadows::get_tier_rect(uint32_t p_divisor, const Rect2i &p_screen
 	return Rect2i(begin, end - begin);
 }
 
-bool TemporalShadows::ensure_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, uint32_t p_tier, uint32_t p_divisor, uint32_t p_slot_capacity) {
+bool TemporalShadows::ensure_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, uint32_t p_tier, uint32_t p_divisor, uint32_t p_slot_capacity, bool p_use_penumbra_moments) {
 	ERR_FAIL_COND_V(p_render_buffers.is_null(), false);
 	const uint32_t view_count = p_render_buffers->get_view_count();
 	const StringName scope = get_tier_scope(p_tier);
@@ -320,7 +340,7 @@ bool TemporalShadows::ensure_buffers(Ref<RenderSceneBuffersRD> p_render_buffers,
 		// The render buffers free these textures on resize, so only the slot capacity and the tier's resolution
 		// can differ.
 		const RD::TextureFormat format = p_render_buffers->get_texture_format(scope, RB_TEMPORAL_SHADOWS_HISTORY0);
-		if (format.array_layers == p_slot_capacity * view_count && int(format.width) == size.width && int(format.height) == size.height) {
+		if (format.array_layers == p_slot_capacity * view_count && int(format.width) == size.width && int(format.height) == size.height && p_render_buffers->has_texture(scope, RB_TEMPORAL_SHADOWS_MOMENTS) == p_use_penumbra_moments) {
 			return false;
 		}
 		p_render_buffers->clear_context(scope);
@@ -347,6 +367,20 @@ bool TemporalShadows::ensure_buffers(Ref<RenderSceneBuffersRD> p_render_buffers,
 	tf.array_layers = view_count;
 	p_render_buffers->create_texture_from_format(scope, RB_TEMPORAL_SHADOWS_DEPTH0, tf);
 	p_render_buffers->create_texture_from_format(scope, RB_TEMPORAL_SHADOWS_DEPTH1, tf);
+
+	if (p_use_penumbra_moments) {
+		// Moments of the light being processed, along rows and then around each pixel, one layer per view.
+		tf.format = RD::DATA_FORMAT_R16G16B16A16_SFLOAT;
+		p_render_buffers->create_texture_from_format(scope, RB_TEMPORAL_SHADOWS_MOMENTS_H, tf);
+		tf.format = RD::DATA_FORMAT_R16G16_SFLOAT;
+		p_render_buffers->create_texture_from_format(scope, RB_TEMPORAL_SHADOWS_MOMENTS, tf);
+	}
+
+	// Whether the shadow of the light being processed varies over each tile of 8x8 texels, one layer per view.
+	tf.format = RD::DATA_FORMAT_R32_UINT;
+	tf.width = (size.width + 7) / 8;
+	tf.height = (size.height + 7) / 8;
+	p_render_buffers->create_texture_from_format(scope, RB_TEMPORAL_SHADOWS_TILES, tf);
 
 	return true;
 }
@@ -390,6 +424,14 @@ void TemporalShadows::process(Ref<RenderSceneBuffersRD> p_render_buffers, const 
 	const uint32_t view_count = p_render_buffers->get_view_count();
 
 	RID mask = p_render_buffers->get_texture(get_tier_scope(p_params.tier), RB_TEMPORAL_SHADOWS_MASK);
+	// Without the penumbra moments, the resolve doesn't read them, but its uniform set still needs a texture.
+	RID moments_h;
+	RID moments = mask;
+	if (p_params.use_penumbra_moments) {
+		moments_h = p_render_buffers->get_texture(get_tier_scope(p_params.tier), RB_TEMPORAL_SHADOWS_MOMENTS_H);
+		moments = p_render_buffers->get_texture(get_tier_scope(p_params.tier), RB_TEMPORAL_SHADOWS_MOMENTS);
+	}
+	RID tiles = p_render_buffers->get_texture(get_tier_scope(p_params.tier), RB_TEMPORAL_SHADOWS_TILES);
 	RID history = get_history_texture(p_render_buffers, p_params.tier, p_params.history_index);
 	RID prev_history = get_history_texture(p_render_buffers, p_params.tier, 1 - p_params.history_index);
 	RID linear_depth = get_linear_depth_texture(p_render_buffers, p_params.tier, p_params.history_index);
@@ -401,7 +443,9 @@ void TemporalShadows::process(Ref<RenderSceneBuffersRD> p_render_buffers, const 
 	RID depth_shader = shader.version_get_shader(shader_version, MODE_DEPTH);
 	RID mask_shader = shader.version_get_shader(shader_version, MODE_MASK);
 	RID resolve_shader = shader.version_get_shader(shader_version, MODE_RESOLVE);
-	ERR_FAIL_COND(depth_shader.is_null() || mask_shader.is_null() || resolve_shader.is_null());
+	RID moments_h_shader = shader.version_get_shader(shader_version, MODE_MOMENTS_H);
+	RID moments_v_shader = shader.version_get_shader(shader_version, MODE_MOMENTS_V);
+	ERR_FAIL_COND(depth_shader.is_null() || mask_shader.is_null() || resolve_shader.is_null() || moments_h_shader.is_null() || moments_v_shader.is_null());
 
 	RD::Uniform u_scene_data(RD::UNIFORM_TYPE_UNIFORM_BUFFER, 0, p_params.scene_uniform_buffer);
 	RD::Uniform u_nearest_sampler(RD::UNIFORM_TYPE_SAMPLER, 1, nearest_sampler_rd);
@@ -419,6 +463,11 @@ void TemporalShadows::process(Ref<RenderSceneBuffersRD> p_render_buffers, const 
 			for (int j = 0; j < 4; j++) {
 				resolve_data.light_position[slot.index][j] = slot.light_position[j];
 				resolve_data.prev_light_position[slot.index][j] = slot.prev_light_position[j];
+			}
+			resolve_data.light_size[slot.index][0] = slot.penumbra_light_size;
+			resolve_data.light_size[slot.index][1] = slot.light_type == LIGHT_TYPE_DIRECTIONAL ? 1.0 : 0.0;
+			for (int j = 2; j < 4; j++) {
+				resolve_data.light_size[slot.index][j] = 0.0;
 			}
 		}
 		rd->buffer_update(p_params.resolve_uniform_buffer, 0, sizeof(ResolveUniformBuffer), &resolve_data);
@@ -483,39 +532,62 @@ void TemporalShadows::process(Ref<RenderSceneBuffersRD> p_render_buffers, const 
 				RD::Uniform u_directional_lights(RD::UNIFORM_TYPE_UNIFORM_BUFFER, 10, p_params.directional_light_buffer);
 				RD::Uniform u_normal_roughness(RD::UNIFORM_TYPE_TEXTURE, 11, p_params.normal_roughness[v]);
 				RD::Uniform u_mask(RD::UNIFORM_TYPE_IMAGE, 12, mask);
+				RD::Uniform u_tiles(RD::UNIFORM_TYPE_IMAGE, 13, tiles);
 
 				rd->compute_list_bind_compute_pipeline(compute_list, mask_pipeline);
-				rd->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(mask_shader, 0, u_scene_data, u_nearest_sampler, u_depth_buffer, u_shadow_sampler, u_linear_sampler, u_shadow_atlas, u_directional_shadow_atlas, u_omni_lights, u_spot_lights, u_area_lights, u_directional_lights, u_normal_roughness, u_mask), 0);
+				rd->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(mask_shader, 0, u_scene_data, u_nearest_sampler, u_depth_buffer, u_shadow_sampler, u_linear_sampler, u_shadow_atlas, u_directional_shadow_atlas, u_omni_lights, u_spot_lights, u_area_lights, u_directional_lights, u_normal_roughness, u_mask, u_tiles), 0);
 				rd->compute_list_set_push_constant(compute_list, &push_constant, sizeof(MaskPushConstant));
 				rd->compute_list_dispatch_threads(compute_list, rect.size.width, rect.size.height, 1);
 				rd->compute_list_add_barrier(compute_list);
 			}
 
-			{
-				ResolvePushConstant push_constant = {};
-				push_constant.base = slot_base;
-				const Rect2i prev_rect = get_tier_rect(p_params.divisor, slot.prev_rect);
-				push_constant.prev_rect[0] = prev_rect.position.x;
-				push_constant.prev_rect[1] = prev_rect.position.y;
-				push_constant.prev_rect[2] = prev_rect.size.width;
-				push_constant.prev_rect[3] = prev_rect.size.height;
-				push_constant.slot = slot.index;
-				push_constant.multiview = view_count > 1;
-				push_constant.flags = slot.reset ? RESOLVE_FLAG_RESET : 0;
-				if (!slot.reset && !slot.light_position.is_equal_approx(slot.prev_light_position)) {
-					push_constant.flags |= RESOLVE_FLAG_LIGHT_MOVED;
-				}
+			ResolvePushConstant push_constant = {};
+			push_constant.base = slot_base;
+			const Rect2i prev_rect = get_tier_rect(p_params.divisor, slot.prev_rect);
+			push_constant.prev_rect[0] = prev_rect.position.x;
+			push_constant.prev_rect[1] = prev_rect.position.y;
+			push_constant.prev_rect[2] = prev_rect.size.width;
+			push_constant.prev_rect[3] = prev_rect.size.height;
+			push_constant.slot = slot.index;
+			push_constant.multiview = view_count > 1;
+			push_constant.flags = slot.reset ? RESOLVE_FLAG_RESET : 0;
+			if (!slot.reset && !slot.light_position.is_equal_approx(slot.prev_light_position)) {
+				push_constant.flags |= RESOLVE_FLAG_LIGHT_MOVED;
+			}
 
+			RD::Uniform u_linear_depth(RD::UNIFORM_TYPE_TEXTURE, 4, linear_depth);
+			RD::Uniform u_normal_roughness(RD::UNIFORM_TYPE_TEXTURE, 6, p_params.normal_roughness[v]);
+			RD::Uniform u_tiles(RD::UNIFORM_TYPE_TEXTURE, 12, tiles);
+
+			if (p_params.use_penumbra_moments) {
+				// Moments along the rows, then along the columns.
 				RD::Uniform u_mask(RD::UNIFORM_TYPE_TEXTURE, 3, mask);
-				RD::Uniform u_linear_depth(RD::UNIFORM_TYPE_TEXTURE, 4, linear_depth);
+				RD::Uniform u_moments_h(RD::UNIFORM_TYPE_IMAGE, 11, moments_h);
+				rd->compute_list_bind_compute_pipeline(compute_list, pipelines[MODE_MOMENTS_H]);
+				rd->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(moments_h_shader, 0, u_scene_data, u_nearest_sampler, u_depth_buffer, u_mask, u_linear_depth, u_resolve_data, u_moments_h, u_tiles), 0);
+				rd->compute_list_set_push_constant(compute_list, &push_constant, sizeof(ResolvePushConstant));
+				rd->compute_list_dispatch_threads(compute_list, rect.size.width, rect.size.height, 1);
+				rd->compute_list_add_barrier(compute_list);
+
+				RD::Uniform u_moments_h_texture(RD::UNIFORM_TYPE_TEXTURE, 3, moments_h);
+				RD::Uniform u_moments(RD::UNIFORM_TYPE_IMAGE, 11, moments);
+				rd->compute_list_bind_compute_pipeline(compute_list, pipelines[MODE_MOMENTS_V]);
+				rd->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(moments_v_shader, 0, u_scene_data, u_nearest_sampler, u_depth_buffer, u_moments_h_texture, u_linear_depth, u_resolve_data, u_moments, u_tiles), 0);
+				rd->compute_list_set_push_constant(compute_list, &push_constant, sizeof(ResolvePushConstant));
+				rd->compute_list_dispatch_threads(compute_list, rect.size.width, rect.size.height, 1);
+				rd->compute_list_add_barrier(compute_list);
+			}
+
+			{
+				RD::Uniform u_mask(RD::UNIFORM_TYPE_TEXTURE, 3, mask);
 				RD::Uniform u_prev_linear_depth(RD::UNIFORM_TYPE_TEXTURE, 5, prev_linear_depth);
-				RD::Uniform u_normal_roughness(RD::UNIFORM_TYPE_TEXTURE, 6, p_params.normal_roughness[v]);
 				RD::Uniform u_velocity(RD::UNIFORM_TYPE_TEXTURE, 7, p_render_buffers->get_velocity_buffer(false, v));
 				RD::Uniform u_prev_history(RD::UNIFORM_TYPE_TEXTURE, 8, prev_history);
 				RD::Uniform u_history(RD::UNIFORM_TYPE_IMAGE, 9, history);
+				RD::Uniform u_moments(RD::UNIFORM_TYPE_TEXTURE, 11, moments);
 
-				rd->compute_list_bind_compute_pipeline(compute_list, pipelines[MODE_RESOLVE]);
-				rd->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(resolve_shader, 0, u_scene_data, u_nearest_sampler, u_depth_buffer, u_mask, u_linear_depth, u_prev_linear_depth, u_normal_roughness, u_velocity, u_prev_history, u_history, u_resolve_data), 0);
+				rd->compute_list_bind_compute_pipeline(compute_list, resolve_pipelines[p_params.use_penumbra_moments]);
+				rd->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(resolve_shader, 0, u_scene_data, u_nearest_sampler, u_depth_buffer, u_mask, u_linear_depth, u_prev_linear_depth, u_normal_roughness, u_velocity, u_prev_history, u_history, u_resolve_data, u_moments, u_tiles), 0);
 				rd->compute_list_set_push_constant(compute_list, &push_constant, sizeof(ResolvePushConstant));
 				rd->compute_list_dispatch_threads(compute_list, rect.size.width, rect.size.height, 1);
 				rd->compute_list_add_barrier(compute_list);
