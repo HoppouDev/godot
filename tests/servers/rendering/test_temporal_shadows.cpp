@@ -166,6 +166,71 @@ TEST_CASE("[TemporalShadows] Spot and area lights only reach the points they fac
 	CHECK_MESSAGE(reached == 2, "Only the points in front of the light are lit.");
 }
 
+TEST_CASE("[TemporalShadows] Tiers fill in ranking order") {
+	TemporalShadows::SlotCandidate candidates[] = { { light(1), 0.1 }, { light(2), 0.9 }, { light(3), 0.5 }, { light(4), 0.7 }, { light(5), 0.3 }, { light(6), 0.05 } };
+	const uint32_t tier_slot_counts[] = { 1, 2, 2 };
+	RID slots[5];
+	TemporalShadows::assign_tiers(candidates, 6, tier_slot_counts, 3, slots);
+
+	CHECK_MESSAGE(slots[0] == light(2), "The best-ranked light fills the first tier.");
+	// The next two, in the second tier, and the two after them in the third.
+	CHECK(((slots[1] == light(4) && slots[2] == light(3)) || (slots[1] == light(3) && slots[2] == light(4))));
+	CHECK(((slots[3] == light(5) && slots[4] == light(1)) || (slots[3] == light(1) && slots[4] == light(5))));
+}
+
+TEST_CASE("[TemporalShadows] Lights keep their tier until another one ranks clearly higher") {
+	const uint32_t tier_slot_counts[] = { 1, 1 };
+	RID slots[2] = { light(1), light(2) };
+
+	TemporalShadows::SlotCandidate slightly_better[] = { { light(1), 0.5 }, { light(2), 0.6 } };
+	TemporalShadows::assign_tiers(slightly_better, 2, tier_slot_counts, 2, slots);
+	CHECK(slots[0] == light(1));
+	CHECK(slots[1] == light(2));
+
+	TemporalShadows::SlotCandidate much_better[] = { { light(1), 0.5 }, { light(2), 0.8 } };
+	TemporalShadows::assign_tiers(much_better, 2, tier_slot_counts, 2, slots);
+	CHECK_MESSAGE(slots[0] == light(2), "A light that ranks more than 1.5 times higher moves to the first tier.");
+	CHECK_MESSAGE(slots[1] == light(1), "The light it replaced moves to the next tier.");
+}
+
+TEST_CASE("[TemporalShadows] Empty tiers and fewer lights than slots") {
+	TemporalShadows::SlotCandidate candidates[] = { { light(1), 0.5 } };
+	const uint32_t tier_slot_counts[] = { 0, 2, 3 };
+	RID slots[5];
+	TemporalShadows::assign_tiers(candidates, 1, tier_slot_counts, 3, slots);
+	CHECK_MESSAGE(slots[0] == light(1), "A tier without slots is skipped.");
+	for (int i = 1; i < 5; i++) {
+		CHECK(slots[i].is_null());
+	}
+}
+
+TEST_CASE("[TemporalShadows] Slot codes") {
+	CHECK(RenderDataRD::encode_temporal_shadow_slot(0, 0, 1) == 0u);
+	const uint32_t code = RenderDataRD::encode_temporal_shadow_slot(2, 13, 4);
+	CHECK_MESSAGE((code & 0xFFu) == 13u, "The slot within its tier is in bits 0-7.");
+	CHECK_MESSAGE(((code >> 8) & 3u) == 2u, "The tier is in bits 8-9.");
+	CHECK_MESSAGE((1u << ((code >> 10) & 3u)) == 4u, "The log2 of the divisor is in bits 10-11.");
+	CHECK_MESSAGE(RenderDataRD::encode_temporal_shadow_slot(3, 15, 2) != 0xFFFFFFFF, "No slot code is the value of lights without a slot.");
+}
+
+TEST_CASE("[TemporalShadows] History length from time") {
+	CHECK(TemporalShadows::get_history_length(TemporalShadows::HISTORY_TIME, 1.0 / 60.0) == doctest::Approx(32.0));
+	CHECK(TemporalShadows::get_history_length(TemporalShadows::HISTORY_TIME_MOVING, 1.0 / 60.0) == doctest::Approx(16.0));
+	CHECK(TemporalShadows::get_history_length(TemporalShadows::HISTORY_TIME_SHADOW_MOVED, 1.0 / 60.0) == doctest::Approx(8.0));
+	CHECK_MESSAGE(TemporalShadows::get_history_length(TemporalShadows::HISTORY_TIME, 1.0 / 30.0) == doctest::Approx(16.0), "Half as many frames at half the frame rate.");
+	CHECK_MESSAGE(TemporalShadows::get_history_length(TemporalShadows::HISTORY_TIME, 0.0) == doctest::Approx(32.0), "Without a frame time, 60 FPS is assumed.");
+	CHECK(TemporalShadows::get_history_length(TemporalShadows::HISTORY_TIME_SHADOW_MOVED, 1.0 / 15.0) == doctest::Approx(4.0));
+	CHECK_MESSAGE(TemporalShadows::get_history_length(TemporalShadows::HISTORY_TIME, 1.0 / 1000.0) == doctest::Approx(128.0), "The history length has an upper limit.");
+}
+
+TEST_CASE("[TemporalShadows] Tier sample quality") {
+	CHECK(TemporalShadows::get_tier_shadow_quality(RSE::SHADOW_QUALITY_SOFT_HIGH, TemporalShadows::SAMPLE_QUALITY_PROJECT) == RSE::SHADOW_QUALITY_SOFT_HIGH);
+	CHECK(TemporalShadows::get_tier_shadow_quality(RSE::SHADOW_QUALITY_SOFT_HIGH, TemporalShadows::SAMPLE_QUALITY_REDUCED) == RSE::SHADOW_QUALITY_SOFT_MEDIUM);
+	CHECK(TemporalShadows::get_tier_shadow_quality(RSE::SHADOW_QUALITY_SOFT_HIGH, TemporalShadows::SAMPLE_QUALITY_MINIMUM) == RSE::SHADOW_QUALITY_SOFT_VERY_LOW);
+	CHECK_MESSAGE(TemporalShadows::get_tier_shadow_quality(RSE::SHADOW_QUALITY_SOFT_VERY_LOW, TemporalShadows::SAMPLE_QUALITY_REDUCED) == RSE::SHADOW_QUALITY_SOFT_VERY_LOW, "Never lower than Soft Very Low.");
+	CHECK_MESSAGE(TemporalShadows::get_tier_shadow_quality(RSE::SHADOW_QUALITY_HARD, TemporalShadows::SAMPLE_QUALITY_MINIMUM) == RSE::SHADOW_QUALITY_HARD, "Hard stays Hard.");
+}
+
 } // namespace TestTemporalShadows
 
 #endif // RD_ENABLED
