@@ -204,6 +204,7 @@ layout(set = 0, binding = 2) uniform sampler shadow_sampler;
 #define SCREEN_SPACE_EFFECTS_FLAGS_USE_SSCS (1 << 4)
 #define SCREEN_SPACE_EFFECTS_FLAGS_USE_TEMPORAL_SHADOWS (1 << 5)
 #define SCREEN_SPACE_EFFECTS_FLAGS_HDDAGI_UNIFIED_SPECULAR (1 << 6)
+#define SCREEN_SPACE_EFFECTS_FLAGS_TEMPORAL_SHADOW_NOISE (1 << 7)
 
 layout(set = 0, binding = 3, std430) restrict readonly buffer OmniLights {
 	LightData data[];
@@ -331,7 +332,7 @@ struct ImplementationData {
 	uint ss_effects_flags;
 	float ssao_light_affect;
 	float ssao_ao_affect;
-	uint pad1;
+	uint shadow_noise_frame; // Frame number for SCREEN_SPACE_EFFECTS_FLAGS_TEMPORAL_SHADOW_NOISE, wrapped at 64.
 
 	mat4 sdf_to_bounds;
 
@@ -496,6 +497,8 @@ layout(set = 1, binding = 38) uniform texture2DArray sscs_buffer;
 layout(set = 1, binding = 41) uniform texture2DArray temporal_shadow_buffers[4];
 // Linear depth the accumulated shadows were evaluated at, one texture per tier with one layer per view.
 layout(set = 1, binding = 42) uniform texture2DArray temporal_shadow_depths[4];
+// Blue noise in two channels, see SCREEN_SPACE_EFFECTS_FLAGS_TEMPORAL_SHADOW_NOISE.
+layout(set = 1, binding = 43) uniform texture2D shadow_blue_noise;
 
 #endif
 

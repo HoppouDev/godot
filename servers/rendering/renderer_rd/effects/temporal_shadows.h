@@ -174,6 +174,9 @@ public:
 		uint32_t directional_penumbra_shadow_samples = 0;
 	};
 
+	// 64x64 blue noise in two channels, see temporal_shadows_blue_noise.h. The scene shaders use it too.
+	RID get_blue_noise_texture();
+
 	TemporalShadows(uint32_t p_max_directional_lights);
 	~TemporalShadows();
 

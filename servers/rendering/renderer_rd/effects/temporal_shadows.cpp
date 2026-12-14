@@ -240,6 +240,22 @@ TemporalShadows::~TemporalShadows() {
 	}
 }
 
+RID TemporalShadows::get_blue_noise_texture() {
+	if (blue_noise_texture.is_valid()) {
+		return blue_noise_texture;
+	}
+	RD::TextureFormat tf;
+	tf.format = RD::DATA_FORMAT_R8G8_UNORM;
+	tf.width = TEMPORAL_SHADOWS_BLUE_NOISE_SIZE;
+	tf.height = TEMPORAL_SHADOWS_BLUE_NOISE_SIZE;
+	tf.usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_CAN_UPDATE_BIT;
+	Vector<uint8_t> blue_noise;
+	blue_noise.resize(sizeof(temporal_shadows_blue_noise));
+	memcpy(blue_noise.ptrw(), temporal_shadows_blue_noise, sizeof(temporal_shadows_blue_noise));
+	blue_noise_texture = RD::get_singleton()->texture_create(tf, RD::TextureView(), Vector<Vector<uint8_t>>{ blue_noise });
+	return blue_noise_texture;
+}
+
 void TemporalShadows::_ensure_shader() {
 	if (shader_version.is_valid()) {
 		return;
@@ -273,16 +289,6 @@ void TemporalShadows::_ensure_shader() {
 	}
 	pipelines[MODE_MOMENTS_H] = RD::get_singleton()->compute_pipeline_create(shader.version_get_shader(shader_version, MODE_MOMENTS_H));
 	pipelines[MODE_MOMENTS_V] = RD::get_singleton()->compute_pipeline_create(shader.version_get_shader(shader_version, MODE_MOMENTS_V));
-
-	RD::TextureFormat tf;
-	tf.format = RD::DATA_FORMAT_R8G8_UNORM;
-	tf.width = TEMPORAL_SHADOWS_BLUE_NOISE_SIZE;
-	tf.height = TEMPORAL_SHADOWS_BLUE_NOISE_SIZE;
-	tf.usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_CAN_UPDATE_BIT;
-	Vector<uint8_t> blue_noise;
-	blue_noise.resize(sizeof(temporal_shadows_blue_noise));
-	memcpy(blue_noise.ptrw(), temporal_shadows_blue_noise, sizeof(temporal_shadows_blue_noise));
-	blue_noise_texture = RD::get_singleton()->texture_create(tf, RD::TextureView(), Vector<Vector<uint8_t>>{ blue_noise });
 }
 
 RID TemporalShadows::_get_mask_pipeline(const ProcessParams &p_params) {
@@ -551,7 +557,7 @@ void TemporalShadows::process(Ref<RenderSceneBuffersRD> p_render_buffers, const 
 				RD::Uniform u_normal_roughness(RD::UNIFORM_TYPE_TEXTURE, 11, p_params.normal_roughness[v]);
 				RD::Uniform u_mask(RD::UNIFORM_TYPE_IMAGE, 12, mask);
 				RD::Uniform u_tiles(RD::UNIFORM_TYPE_IMAGE, 13, tiles);
-				RD::Uniform u_blue_noise(RD::UNIFORM_TYPE_TEXTURE, 14, blue_noise_texture);
+				RD::Uniform u_blue_noise(RD::UNIFORM_TYPE_TEXTURE, 14, get_blue_noise_texture());
 
 				rd->compute_list_bind_compute_pipeline(compute_list, mask_pipeline);
 				rd->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(mask_shader, 0, u_scene_data, u_nearest_sampler, u_depth_buffer, u_shadow_sampler, u_linear_sampler, u_shadow_atlas, u_directional_shadow_atlas, u_omni_lights, u_spot_lights, u_area_lights, u_directional_lights, u_normal_roughness, u_mask, u_tiles, u_blue_noise), 0);

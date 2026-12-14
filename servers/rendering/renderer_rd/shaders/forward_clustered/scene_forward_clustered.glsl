@@ -1059,6 +1059,30 @@ layout(location = 2) out vec2 motion_vector;
 #ifndef SHADOWS_DISABLED
 #define TEMPORAL_SHADOWS_USED
 
+// Under TAA and temporal upscalers, which accumulate the noise of the shadow filters, use the noise of the
+// temporal shadows effect (see temporal_shadows.glsl): each pixel walks the 2D R2 sequence from a start in a
+// blue noise texture, for the rotation of the filter disk and the radius of its samples. With the default
+// noise, the rotation and the radius change in lockstep from frame to frame, and the samples stay on fixed
+// rings, so the accumulated shadow shows bands across large penumbras. Otherwise, the default noise is kept.
+vec2 scene_shadow_noise;
+
+void scene_shadow_noise_init() {
+	if (bool(implementation_data.ss_effects_flags & SCREEN_SPACE_EFFECTS_FLAGS_TEMPORAL_SHADOW_NOISE)) {
+		vec2 start = texelFetch(sampler2D(shadow_blue_noise, SAMPLER_NEAREST_REPEAT), ivec2(gl_FragCoord.xy) & 63, 0).rg;
+		scene_shadow_noise = fract(start + float(implementation_data.shadow_noise_frame) * vec2(0.7548776662, 0.5698402910));
+	}
+}
+
+#define SCENE_SHADOW_TEMPORAL_NOISE bool(implementation_data.ss_effects_flags & SCREEN_SPACE_EFFECTS_FLAGS_TEMPORAL_SHADOW_NOISE)
+#define SHADOW_DISK_ANGLE(m_frame) (SCENE_SHADOW_TEMPORAL_NOISE ? scene_shadow_noise.x * (2.0 * M_PI) : quick_hash(SHADOW_NOISE_POS + vec2((m_frame) * 5.588238)) * (2.0 * M_PI))
+// The golden angle Vogel disk of get_vogel_disk(), with the radius of sample i offset randomly within
+// [sqrt(i / count), sqrt((i + 1) / count)], so the samples cover the whole disk over frames.
+#define SCENE_SHADOW_KERNEL(m_index, m_count, m_kernel) (SCENE_SHADOW_TEMPORAL_NOISE ? vec4(vec2(cos(float(m_index) * 2.4), sin(float(m_index) * 2.4)) * sqrt((float(m_index) + scene_shadow_noise.y) / float(m_count)), 0.0, 0.0) : scene_data_block.data.m_kernel[m_index])
+#define SHADOW_KERNEL_DIRECTIONAL_PENUMBRA(m_index) SCENE_SHADOW_KERNEL(m_index, sc_directional_penumbra_shadow_samples(), directional_penumbra_shadow_kernel)
+#define SHADOW_KERNEL_DIRECTIONAL_SOFT(m_index) SCENE_SHADOW_KERNEL(m_index, sc_directional_soft_shadow_samples(), directional_soft_shadow_kernel)
+#define SHADOW_KERNEL_PENUMBRA(m_index) SCENE_SHADOW_KERNEL(m_index, sc_penumbra_shadow_samples(), penumbra_shadow_kernel)
+#define SHADOW_KERNEL_SOFT(m_index) SCENE_SHADOW_KERNEL(m_index, sc_soft_shadow_samples(), soft_shadow_kernel)
+
 // Reads the accumulated shadow of a light that has a temporal shadows slot, instead of evaluating
 // its noisy shadow. Returns false if the light has no slot, temporal shadows are off for this pass,
 // or the accumulated shadow belongs to another surface.
@@ -1262,6 +1286,9 @@ vec3 encode24(vec3 v) {
 #endif // MODE_RENDER_NORMAL_ROUGHNESS
 
 void fragment_shader(in SceneData scene_data) {
+#ifdef TEMPORAL_SHADOWS_USED
+	scene_shadow_noise_init();
+#endif
 	uint instance_index = instance_index_interp;
 
 #ifdef PREMUL_ALPHA_USED

@@ -333,6 +333,7 @@ private:
 		SCREEN_SPACE_EFFECTS_FLAGS_USE_SSCS = (1 << 4),
 		SCREEN_SPACE_EFFECTS_FLAGS_USE_TEMPORAL_SHADOWS = (1 << 5),
 		SCREEN_SPACE_EFFECTS_FLAGS_HDDAGI_UNIFIED_SPECULAR = (1 << 6),
+		SCREEN_SPACE_EFFECTS_FLAGS_TEMPORAL_SHADOW_NOISE = (1 << 7),
 	};
 
 	struct SceneState {
@@ -346,7 +347,7 @@ private:
 			uint32_t ss_effects_flags;
 			float ssao_light_affect;
 			float ssao_ao_affect;
-			uint32_t pad1;
+			uint32_t shadow_noise_frame;
 
 			float sdf_to_bounds[16];
 

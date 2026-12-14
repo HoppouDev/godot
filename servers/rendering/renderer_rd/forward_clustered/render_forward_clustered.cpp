@@ -864,6 +864,14 @@ uint32_t RenderForwardClustered::_setup_environment(const RenderDataRD *p_render
 		}
 	}
 
+	// TAA and temporal upscalers accumulate the noise of the shadow filters, so the scene shaders give it the
+	// noise of temporal shadows, which converges without bands.
+	if (p_opaque_render_buffers && rd.is_valid() && (rd->get_use_taa() || RSE::scaling_3d_mode_type(rd->get_scaling_3d_mode()) == RSE::VIEWPORT_SCALING_3D_TYPE_TEMPORAL)) {
+		scene_state.ubo.ss_effects_flags |= SCREEN_SPACE_EFFECTS_FLAGS_TEMPORAL_SHADOW_NOISE;
+	}
+	// Wrapped to keep the per-frame noise offset small, where floats are precise.
+	scene_state.ubo.shadow_noise_frame = RSG::rasterizer->get_frame_number() % 64;
+
 	if (uniform_buffer_index >= scene_state.implementation_uniform_buffers.size()) {
 		uint32_t from = scene_state.implementation_uniform_buffers.size();
 		scene_state.implementation_uniform_buffers.resize(uniform_buffer_index + 1);
@@ -4628,6 +4636,13 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 		}
 		uniforms.push_back(u_history);
 		uniforms.push_back(u_linear_depth);
+	}
+	{
+		RD::Uniform u;
+		u.binding = 43;
+		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
+		u.append_id(temporal_shadows->get_blue_noise_texture());
+		uniforms.push_back(u);
 	}
 #ifdef MODULE_TEXTURE_STREAMING_ENABLED
 	{
