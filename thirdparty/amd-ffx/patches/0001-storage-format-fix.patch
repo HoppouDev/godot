@@ -1,0 +1,21 @@
+diff --git a/thirdparty/amd-ffx/gpu/fsr2/ffx_fsr2_callbacks_glsl.h b/thirdparty/amd-ffx/gpu/fsr2/ffx_fsr2_callbacks_glsl.h
+--- a/thirdparty/amd-ffx/gpu/fsr2/ffx_fsr2_callbacks_glsl.h
++++ b/thirdparty/amd-ffx/gpu/fsr2/ffx_fsr2_callbacks_glsl.h
+@@ -353,7 +353,7 @@
+ 	layout (set = 0, binding = FSR2_BIND_UAV_DILATED_MOTION_VECTORS, rg16f)           writeonly uniform image2D  rw_dilated_motion_vectors;
+ #endif
+ #if defined FSR2_BIND_UAV_DILATED_DEPTH
+-	layout (set = 0, binding = FSR2_BIND_UAV_DILATED_DEPTH, r16f)                     writeonly uniform image2D  rw_dilatedDepth;
++	layout (set = 0, binding = FSR2_BIND_UAV_DILATED_DEPTH, r32f)                     writeonly uniform image2D  rw_dilatedDepth;
+ #endif
+ #if defined FSR2_BIND_UAV_INTERNAL_UPSCALED
+ 	layout (set = 0, binding = FSR2_BIND_UAV_INTERNAL_UPSCALED, rgba16f)              writeonly uniform image2D  rw_internal_upscaled_color;
+@@ -368,7 +368,7 @@
+ 	layout(set = 0, binding = FSR2_BIND_UAV_NEW_LOCKS, r8)				 		      uniform image2D    rw_new_locks;
+ #endif
+ #if defined FSR2_BIND_UAV_PREPARED_INPUT_COLOR
+-	layout (set = 0, binding = FSR2_BIND_UAV_PREPARED_INPUT_COLOR, rgba16)            writeonly uniform image2D  rw_prepared_input_color;
++	layout (set = 0, binding = FSR2_BIND_UAV_PREPARED_INPUT_COLOR, rgba16f)           writeonly uniform image2D  rw_prepared_input_color;
+ #endif
+ #if defined FSR2_BIND_UAV_LUMA_HISTORY
+ 	layout (set = 0, binding = FSR2_BIND_UAV_LUMA_HISTORY, rgba8)                     uniform image2D  rw_luma_history;

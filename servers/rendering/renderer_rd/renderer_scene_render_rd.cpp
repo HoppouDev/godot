@@ -501,11 +501,11 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 	bool can_use_storage = _render_buffers_can_be_storage();
 
 	RSE::ViewportScaling3DMode scale_mode = rb->get_scaling_3d_mode();
-	bool use_upscaled_texture = rb->has_upscaled_texture() && (scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR2 || scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_METALFX_TEMPORAL);
+	bool use_upscaled_texture = rb->has_upscaled_texture() && (scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR2 || scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR3 || scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_METALFX_TEMPORAL);
 	SpatialUpscaler *spatial_upscaler = nullptr;
 	if (can_use_effects) {
 		if (scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR) {
-			spatial_upscaler = fsr;
+			spatial_upscaler = fsr1;
 		} else if (scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_METALFX_SPATIAL) {
 #if METAL_ENABLED
 			spatial_upscaler = mfx_spatial;
@@ -1893,7 +1893,7 @@ void RendererSceneRenderRD::init() {
 		vrs = memnew(RendererRD::VRS);
 	}
 	if (can_use_storage) {
-		fsr = memnew(RendererRD::FSR);
+		fsr1 = memnew(RendererRD::FSR1Effect);
 	}
 #ifdef METAL_ENABLED
 	mfx_spatial = memnew(RendererRD::MFXSpatialEffect);
@@ -1911,7 +1911,7 @@ RendererSceneRenderRD::~RendererSceneRenderRD() {
 	memdelete(smaa);
 	memdelete(tone_mapper);
 	memdelete(vrs);
-	memdelete(fsr);
+	memdelete(fsr1);
 #ifdef METAL_ENABLED
 	memdelete(mfx_spatial);
 #endif
