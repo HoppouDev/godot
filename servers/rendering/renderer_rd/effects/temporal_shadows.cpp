@@ -41,6 +41,14 @@ using namespace RendererRD;
 #define RB_TEMPORAL_SHADOWS_DEPTH0 SNAME("depth0")
 #define RB_TEMPORAL_SHADOWS_DEPTH1 SNAME("depth1")
 
+float TemporalShadows::get_history_length(float p_time, float p_time_step) {
+	// Without a frame time, such as on the first frame, assume 60 FPS.
+	const float time_step = p_time_step > 0.0 ? p_time_step : 1.0 / 60.0;
+	// Fewer than 4 frames doesn't hide the noise. The upper limit keeps the blend factor 1 / length precise
+	// in half precision, where the history length is stored.
+	return CLAMP(Math::round(p_time / time_step), 4.0f, 128.0f);
+}
+
 uint32_t TemporalShadows::get_probe_buffer_size() {
 	return PROBE_WIDTH * PROBE_HEIGHT * 4 * sizeof(float);
 }
@@ -378,6 +386,9 @@ void TemporalShadows::process(Ref<RenderSceneBuffersRD> p_render_buffers, const 
 		ResolveUniformBuffer resolve_data = {};
 		MaterialStorage::store_transform(p_params.view_to_prev_view, resolve_data.view_to_prev_view);
 		MaterialStorage::store_transform(p_params.view_to_prev_view.affine_inverse(), resolve_data.prev_view_to_view);
+		resolve_data.max_history_length = get_history_length(HISTORY_TIME, p_params.time_step);
+		resolve_data.max_history_length_moving = get_history_length(HISTORY_TIME_MOVING, p_params.time_step);
+		resolve_data.max_history_length_shadow_moved = get_history_length(HISTORY_TIME_SHADOW_MOVED, p_params.time_step);
 		for (uint32_t i = 0; i < p_params.slot_count; i++) {
 			const Slot &slot = p_params.slots[i];
 			for (int j = 0; j < 4; j++) {

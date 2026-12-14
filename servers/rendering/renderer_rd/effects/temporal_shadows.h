@@ -135,6 +135,7 @@ public:
 		const Slot *slots = nullptr;
 		uint32_t slot_count = 0;
 		uint32_t history_index = 0; // History written this frame, the other one is last frame's.
+		float time_step = 0.0; // Seconds since the previous frame.
 		uint32_t frame = 0;
 
 		bool use_directional_soft_shadows = false;
@@ -146,6 +147,16 @@ public:
 
 	TemporalShadows(uint32_t p_max_directional_lights);
 	~TemporalShadows();
+
+	// How long the history of a pixel lasts, in seconds: while still, while moving, and while following the
+	// motion of a shadow. These are 32, 16 and 8 frames at 60 FPS. Shorter times follow changes faster, longer
+	// times hide more noise.
+	static constexpr float HISTORY_TIME = 32.0 / 60.0;
+	static constexpr float HISTORY_TIME_MOVING = 16.0 / 60.0;
+	static constexpr float HISTORY_TIME_SHADOW_MOVED = 8.0 / 60.0;
+	// The history length that lasts p_time seconds at frames of p_time_step seconds, within the range the
+	// accumulation supports.
+	static float get_history_length(float p_time, float p_time_step);
 
 	// The render buffers scope of the buffers of tier p_tier.
 	static StringName get_tier_scope(uint32_t p_tier);
@@ -208,6 +219,10 @@ private:
 		float prev_view_to_view[16];
 		float light_position[MAX_SLOTS][4];
 		float prev_light_position[MAX_SLOTS][4];
+		float max_history_length;
+		float max_history_length_moving;
+		float max_history_length_shadow_moved;
+		float pad;
 	};
 
 	enum ResolveFlags {

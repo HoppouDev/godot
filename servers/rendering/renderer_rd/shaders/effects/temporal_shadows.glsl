@@ -301,13 +301,14 @@ layout(set = 0, binding = 10, std140) uniform ResolveData {
 	// In the current view space. For directional lights, w is 0 and xyz is the direction to the light.
 	vec4 light_position[MAX_SLOTS];
 	vec4 prev_light_position[MAX_SLOTS];
+	// History length after which a pixel stops converging further: while still, while moving, and while
+	// following the motion of a shadow. They're set from a time, so trails last as long at any frame rate.
+	float max_history_length;
+	float max_history_length_moving;
+	float max_history_length_shadow_moved;
+	float pad;
 }
 resolve_data;
-
-// History length after which a pixel stops converging further, while still and while moving.
-#define MAX_HISTORY_LENGTH 32.0
-#define MAX_HISTORY_LENGTH_MOVING 16.0
-#define MAX_HISTORY_LENGTH_SHADOW_MOVED 8.0
 
 shared vec4 tile_normal_depth[TILE_SIZE * TILE_SIZE];
 shared vec2 tile_shadow[TILE_SIZE * TILE_SIZE]; // Shadow and blocker distance.
@@ -448,7 +449,7 @@ void main() {
 	if (uintBitsToFloat(tile_shadow_max) - uintBitsToFloat(tile_shadow_min) < 0.001) {
 		if (all(lessThan(gl_GlobalInvocationID.xy, uvec2(params.rect_size)))) {
 			ivec2 pos = params.rect_offset + ivec2(gl_GlobalInvocationID.xy);
-			imageStore(history_image, ivec3(pos, params.layer), vec4(uintBitsToFloat(tile_shadow_max), MAX_HISTORY_LENGTH, 0.0, 0.0));
+			imageStore(history_image, ivec3(pos, params.layer), vec4(uintBitsToFloat(tile_shadow_max), resolve_data.max_history_length, 0.0, 0.0));
 		}
 		return;
 	}
@@ -509,7 +510,7 @@ void main() {
 	// Where the neighbors all agree, which is the case for most fully lit and fully shadowed pixels, the
 	// clamp below leaves nothing of the history, so skip reading it.
 	if (shadow_max - shadow_min < 0.001) {
-		imageStore(history_image, out_pos, vec4(mean, MAX_HISTORY_LENGTH, 0.0, 0.0));
+		imageStore(history_image, out_pos, vec4(mean, resolve_data.max_history_length, 0.0, 0.0));
 		return;
 	}
 
@@ -580,7 +581,7 @@ void main() {
 	}
 
 	// The shadow motion vector is an approximation, so trust less history when following it.
-	float max_history_length = shadow_moved ? MAX_HISTORY_LENGTH_SHADOW_MOVED : (moving ? MAX_HISTORY_LENGTH_MOVING : MAX_HISTORY_LENGTH);
+	float max_history_length = shadow_moved ? resolve_data.max_history_length_shadow_moved : (moving ? resolve_data.max_history_length_moving : resolve_data.max_history_length);
 	history_length = min(history_length + 1.0, max_history_length);
 	float accumulated = mix(clipped_history, center_shadow, 1.0 / history_length);
 	// Until a pixel has a few frames of history, the spatial mean hides the noise better.

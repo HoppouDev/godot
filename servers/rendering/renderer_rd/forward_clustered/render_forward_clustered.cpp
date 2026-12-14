@@ -1921,6 +1921,7 @@ void RenderForwardClustered::_process_temporal_shadows(RenderDataRD *p_render_da
 	}
 	params.view_to_prev_view = p_render_data->scene_data->prev_cam_transform.affine_inverse() * p_render_data->scene_data->cam_transform;
 	params.history_index = ts.history_index;
+	params.time_step = p_render_data->scene_data->time_step;
 	// Wrapped to keep the per-frame noise offset in quick_hash() small, where floats are precise.
 	params.frame = ts.frame % 64;
 	params.use_directional_soft_shadows = p_render_data->directional_light_soft_shadows;
