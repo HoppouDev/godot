@@ -1057,6 +1057,53 @@ layout(location = 2) out vec2 motion_vector;
 // Reads the accumulated shadow of a light that has a temporal shadows slot, instead of evaluating
 // its noisy shadow. Returns false if the light has no slot, temporal shadows are off for this pass,
 // or the accumulated shadow belongs to another surface.
+// Reads the accumulated shadow of layer p_layer of a tier with a resolution divisor of p_divisor.
+bool temporal_shadow_fetch_tier(texture2DArray p_history, texture2DArray p_depth, int p_divisor, int p_view, int p_layer, vec3 p_vertex, out float r_shadow) {
+	r_shadow = 1.0;
+	if (p_divisor == 1) {
+		ivec2 pos = ivec2(gl_FragCoord.xy);
+		// With MSAA, a pixel on an edge also shades the surface its resolved depth doesn't come from,
+		// and materials can write their own depth. The shadow was accumulated for the resolved depth only.
+		float depth = texelFetch(sampler2DArray(p_depth, SAMPLER_NEAREST_CLAMP), ivec3(pos, p_view), 0).r;
+		if (abs(depth + p_vertex.z) > 0.01 * depth) {
+			return false;
+		}
+		r_shadow = texelFetch(sampler2DArray(p_history, SAMPLER_NEAREST_CLAMP), ivec3(pos, p_layer), 0).r;
+		return true;
+	}
+
+	// At a reduced resolution, texel i holds the shadow of pixel i * divisor. Blend the four texels around
+	// this pixel, keeping those on the same surface, so the shadow doesn't leak across depth edges. The
+	// texels are further apart at lower resolutions, so their depth differs more on sloped surfaces.
+	vec2 tier_pos = (gl_FragCoord.xy - 0.5) / float(p_divisor);
+	ivec2 base = ivec2(floor(tier_pos));
+	vec2 f = tier_pos - vec2(base);
+	ivec2 last_texel = textureSize(sampler2DArray(p_depth, SAMPLER_NEAREST_CLAMP), 0).xy - 1;
+	float pixel_depth = -p_vertex.z;
+	float depth_tolerance = 0.01 * float(p_divisor);
+	float shadow_sum = 0.0;
+	float weight_sum = 0.0;
+	for (int i = 0; i < 4; i++) {
+		ivec2 tap = ivec2(i & 1, i >> 1);
+		ivec2 texel = clamp(base + tap, ivec2(0), last_texel);
+		float depth = texelFetch(sampler2DArray(p_depth, SAMPLER_NEAREST_CLAMP), ivec3(texel, p_view), 0).r;
+		if (abs(depth - pixel_depth) > depth_tolerance * pixel_depth) {
+			continue;
+		}
+		vec2 bilinear = mix(1.0 - f, f, vec2(tap));
+		// Keep a small weight for far taps, so a pixel with a single matching texel still uses it.
+		float weight = max(bilinear.x * bilinear.y, 0.01);
+		shadow_sum += texelFetch(sampler2DArray(p_history, SAMPLER_NEAREST_CLAMP), ivec3(texel, p_layer), 0).r * weight;
+		weight_sum += weight;
+	}
+	if (weight_sum == 0.0) {
+		// None of them is on this surface, such as on thin objects and their edges.
+		return false;
+	}
+	r_shadow = shadow_sum / weight_sum;
+	return true;
+}
+
 bool temporal_shadow_fetch(uint p_slot, vec3 p_vertex, out float r_shadow) {
 	r_shadow = 1.0;
 	if (p_slot == 0xFFFFFFFF || !bool(implementation_data.ss_effects_flags & SCREEN_SPACE_EFFECTS_FLAGS_USE_TEMPORAL_SHADOWS)) {
@@ -1070,48 +1117,22 @@ bool temporal_shadow_fetch(uint p_slot, vec3 p_vertex, out float r_shadow) {
 	int view_count = 1;
 #endif
 
-	if (p_slot < TEMPORAL_SHADOW_FULL_RESOLUTION_SLOTS) {
-		int layer = int(p_slot) * view_count + view;
-		ivec2 pos = ivec2(gl_FragCoord.xy);
-		// With MSAA, a pixel on an edge also shades the surface its resolved depth doesn't come from,
-		// and materials can write their own depth. The shadow was accumulated for the resolved depth only.
-		float depth = texelFetch(sampler2DArray(temporal_shadow_depth, SAMPLER_NEAREST_CLAMP), ivec3(pos, view), 0).r;
-		if (abs(depth + p_vertex.z) > 0.01 * depth) {
-			return false;
-		}
-		r_shadow = texelFetch(sampler2DArray(temporal_shadow_buffer, SAMPLER_NEAREST_CLAMP), ivec3(pos, layer), 0).r;
-		return true;
-	}
+	// See RenderDataRD::encode_temporal_shadow_slot().
+	uint tier = (p_slot >> 8) & 3u;
+	int divisor = 1 << ((p_slot >> 10) & 3u);
+	int layer = int(p_slot & 0xFFu) * view_count + view;
 
-	// Half resolution texel i holds the shadow of pixel 2 * i. Blend the four texels around this pixel,
-	// keeping those on the same surface, so the shadow doesn't leak across depth edges.
-	int layer = int(p_slot - TEMPORAL_SHADOW_FULL_RESOLUTION_SLOTS) * view_count + view;
-	vec2 half_pos = (gl_FragCoord.xy - 0.5) * 0.5;
-	ivec2 base = ivec2(floor(half_pos));
-	vec2 f = half_pos - vec2(base);
-	ivec2 last_texel = textureSize(sampler2DArray(temporal_shadow_half_depth, SAMPLER_NEAREST_CLAMP), 0).xy - 1;
-	float pixel_depth = -p_vertex.z;
-	float shadow_sum = 0.0;
-	float weight_sum = 0.0;
-	for (int i = 0; i < 4; i++) {
-		ivec2 tap = ivec2(i & 1, i >> 1);
-		ivec2 texel = clamp(base + tap, ivec2(0), last_texel);
-		float depth = texelFetch(sampler2DArray(temporal_shadow_half_depth, SAMPLER_NEAREST_CLAMP), ivec3(texel, view), 0).r;
-		if (abs(depth - pixel_depth) > 0.02 * pixel_depth) {
-			continue;
-		}
-		vec2 bilinear = mix(1.0 - f, f, vec2(tap));
-		// Keep a small weight for far taps, so a pixel with a single matching texel still uses it.
-		float weight = max(bilinear.x * bilinear.y, 0.01);
-		shadow_sum += texelFetch(sampler2DArray(temporal_shadow_half_buffer, SAMPLER_NEAREST_CLAMP), ivec3(texel, layer), 0).r * weight;
-		weight_sum += weight;
+	// The tier varies from light to light, so it's selected with constant indices.
+	switch (tier) {
+		case 0u:
+			return temporal_shadow_fetch_tier(temporal_shadow_buffers[0], temporal_shadow_depths[0], divisor, view, layer, p_vertex, r_shadow);
+		case 1u:
+			return temporal_shadow_fetch_tier(temporal_shadow_buffers[1], temporal_shadow_depths[1], divisor, view, layer, p_vertex, r_shadow);
+		case 2u:
+			return temporal_shadow_fetch_tier(temporal_shadow_buffers[2], temporal_shadow_depths[2], divisor, view, layer, p_vertex, r_shadow);
+		default:
+			return temporal_shadow_fetch_tier(temporal_shadow_buffers[3], temporal_shadow_depths[3], divisor, view, layer, p_vertex, r_shadow);
 	}
-	if (weight_sum == 0.0) {
-		// None of them is on this surface, such as on thin objects and their edges.
-		return false;
-	}
-	r_shadow = shadow_sum / weight_sum;
-	return true;
 }
 #endif // !SHADOWS_DISABLED
 

@@ -203,9 +203,6 @@ layout(set = 0, binding = 2) uniform sampler shadow_sampler;
 #define SCREEN_SPACE_EFFECTS_FLAGS_RESOLVE_SSR (1 << 3)
 #define SCREEN_SPACE_EFFECTS_FLAGS_USE_SSCS (1 << 4)
 #define SCREEN_SPACE_EFFECTS_FLAGS_USE_TEMPORAL_SHADOWS (1 << 5)
-// Temporal shadows slots below this are accumulated at full resolution, the others at half resolution.
-// Matches RenderDataRD::MAX_TEMPORAL_SHADOW_FULL_RESOLUTION_SLOTS.
-#define TEMPORAL_SHADOW_FULL_RESOLUTION_SLOTS 4u
 
 layout(set = 0, binding = 3, std430) restrict readonly buffer OmniLights {
 	LightData data[];
@@ -496,13 +493,11 @@ layout(set = 1, binding = 36) uniform texture2D ssr_mip_level_buffer;
 layout(set = 1, binding = 37) uniform texture2DArray sscs_buffer;
 #endif // USE_MULTIVIEW
 
-// Accumulated shadows of the lights with a full resolution temporal shadows slot, one layer per slot and view.
-layout(set = 1, binding = 39) uniform texture2DArray temporal_shadow_buffer;
-// Linear depth the accumulated shadows were evaluated at, one layer per view.
-layout(set = 1, binding = 40) uniform texture2DArray temporal_shadow_depth;
-// The same for the lights with a half resolution slot.
-layout(set = 1, binding = 41) uniform texture2DArray temporal_shadow_half_buffer;
-layout(set = 1, binding = 42) uniform texture2DArray temporal_shadow_half_depth;
+// Accumulated shadows of the lights with a temporal shadows slot, one texture per tier (see
+// TemporalShadows::MAX_TIERS) with one layer per slot and view.
+layout(set = 1, binding = 39) uniform texture2DArray temporal_shadow_buffers[4];
+// Linear depth the accumulated shadows were evaluated at, one texture per tier with one layer per view.
+layout(set = 1, binding = 40) uniform texture2DArray temporal_shadow_depths[4];
 
 #endif
 

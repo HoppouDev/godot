@@ -156,7 +156,7 @@ private:
 		float specular_amount;
 		float shadow_opacity;
 
-		uint32_t temporal_shadow_slot; // 0xFFFFFFFF if the shadow isn't accumulated by temporal shadows.
+		uint32_t temporal_shadow_slot; // The slot's code (see RenderDataRD), or 0xFFFFFFFF if the shadow isn't accumulated.
 		float pad;
 		float atlas_rect[4]; // in omni, used for atlas uv, in spot, used for projector uv
 		float shadow_matrix[16];
@@ -212,7 +212,7 @@ private:
 		float fade_from;
 		float fade_to;
 		uint32_t sscs_index;
-		uint32_t temporal_shadow_slot; // 0xFFFFFFFF if the shadow isn't accumulated by temporal shadows.
+		uint32_t temporal_shadow_slot; // The slot's code (see RenderDataRD), or 0xFFFFFFFF if the shadow isn't accumulated.
 		uint32_t bake_mode;
 		float volumetric_fog_energy;
 		float shadow_bias[4];

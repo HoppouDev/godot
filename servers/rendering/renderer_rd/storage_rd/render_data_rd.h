@@ -74,15 +74,21 @@ public:
 	bool directional_light_soft_shadows = false;
 
 	/* Temporal shadows */
-	// The full resolution slots come first, then the half resolution ones.
-	static constexpr uint32_t MAX_TEMPORAL_SHADOW_FULL_RESOLUTION_SLOTS = 4;
-	static constexpr uint32_t MAX_TEMPORAL_SHADOW_HALF_RESOLUTION_SLOTS = 8;
-	static constexpr uint32_t MAX_TEMPORAL_SHADOW_SLOTS = MAX_TEMPORAL_SHADOW_FULL_RESOLUTION_SLOTS + MAX_TEMPORAL_SHADOW_HALF_RESOLUTION_SLOTS;
-	// Light instances whose shadows are accumulated, by slot. update_light_buffers() stores
-	// their index in the light buffer of their type, or 0xFFFFFFFF if they weren't added to it.
+	// The temporal shadows slots of every tier, in tier order. The renderer stores the light instance of each
+	// slot and its code, which update_light_buffers() copies into the light's data. update_light_buffers()
+	// stores the light's index in the light buffer of its type, or 0xFFFFFFFF if it wasn't added to it.
+	static constexpr uint32_t MAX_TEMPORAL_SHADOW_SLOTS = 32;
+	static constexpr uint32_t MAX_TEMPORAL_SHADOW_TIERS = 4;
 	RID temporal_shadow_lights[MAX_TEMPORAL_SHADOW_SLOTS];
-	uint32_t temporal_shadow_light_indices[MAX_TEMPORAL_SHADOW_SLOTS] = { 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF };
-	static_assert(MAX_TEMPORAL_SHADOW_SLOTS == 12, "Update the initializer of temporal_shadow_light_indices.");
+	uint32_t temporal_shadow_slot_codes[MAX_TEMPORAL_SHADOW_SLOTS] = {};
+	uint32_t temporal_shadow_light_indices[MAX_TEMPORAL_SHADOW_SLOTS] = {};
+
+	// The code of a slot tells the scene shaders where its accumulated shadow is: the slot within its tier in
+	// bits 0-7, the tier in bits 8-9, and the log2 of the tier's resolution divisor in bits 10-11.
+	static uint32_t encode_temporal_shadow_slot(uint32_t p_tier, uint32_t p_tier_slot, uint32_t p_divisor) {
+		const uint32_t divisor_shift = p_divisor >= 4 ? 2 : (p_divisor >= 2 ? 1 : 0);
+		return p_tier_slot | (p_tier << 8) | (divisor_shift << 10);
+	}
 
 	bool lightmap_bicubic_filter = false;
 

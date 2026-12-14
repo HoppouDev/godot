@@ -39,7 +39,7 @@ layout(set = 0, binding = 2) uniform texture2D depth_buffer;
 #define FLAG_LIGHT_MOVED (1 << 1)
 
 // The most slots one tier can have, see TemporalShadows::MAX_SLOTS.
-#define MAX_SLOTS 8
+#define MAX_SLOTS 16
 
 layout(push_constant, std430) uniform Params {
 	ivec2 rect_offset;

@@ -839,9 +839,11 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 				light_data.sscs_index = (light->shadow && light->allow_contact_shadows)
 						? directional_contact_shadows_count++
 						: 0xffffffff;
-				light_data.temporal_shadow_slot = light_data.shadow_opacity > 0.001 ? find_temporal_shadow_slot(light_instance->self) : 0xFFFFFFFF;
-				if (light_data.temporal_shadow_slot != 0xFFFFFFFF) {
-					p_render_data->temporal_shadow_light_indices[light_data.temporal_shadow_slot] = r_directional_light_count;
+				const uint32_t temporal_shadow_slot = light_data.shadow_opacity > 0.001 ? find_temporal_shadow_slot(light_instance->self) : 0xFFFFFFFF;
+				light_data.temporal_shadow_slot = 0xFFFFFFFF;
+				if (temporal_shadow_slot != 0xFFFFFFFF) {
+					light_data.temporal_shadow_slot = p_render_data->temporal_shadow_slot_codes[temporal_shadow_slot];
+					p_render_data->temporal_shadow_light_indices[temporal_shadow_slot] = r_directional_light_count;
 				}
 
 				float angular_diameter = light->param[RSE::LIGHT_PARAM_SIZE];
@@ -1234,9 +1236,11 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 
 			light_data.transmittance_bias = light->param[RSE::LIGHT_PARAM_TRANSMITTANCE_BIAS];
 
-			light_data.temporal_shadow_slot = find_temporal_shadow_slot(light_instance->self);
-			if (light_data.temporal_shadow_slot != 0xFFFFFFFF) {
-				p_render_data->temporal_shadow_light_indices[light_data.temporal_shadow_slot] = index;
+			const uint32_t temporal_shadow_slot = find_temporal_shadow_slot(light_instance->self);
+			light_data.temporal_shadow_slot = 0xFFFFFFFF;
+			if (temporal_shadow_slot != 0xFFFFFFFF) {
+				light_data.temporal_shadow_slot = p_render_data->temporal_shadow_slot_codes[temporal_shadow_slot];
+				p_render_data->temporal_shadow_light_indices[temporal_shadow_slot] = index;
 			}
 
 			Vector2i omni_offset;

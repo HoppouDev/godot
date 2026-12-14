@@ -20,7 +20,7 @@ struct LightData { //this structure needs to be as packed as possible
 
 	float specular_amount;
 	float shadow_opacity;
-	uint temporal_shadow_slot; // 0xFFFFFFFF if the shadow isn't accumulated by temporal shadows.
+	uint temporal_shadow_slot; // The slot's code (see RenderDataRD), or 0xFFFFFFFF if the shadow isn't accumulated.
 	float pad;
 
 	vec4 atlas_rect; // rect in the shadow atlas
@@ -74,7 +74,7 @@ struct DirectionalLightData {
 	float fade_from;
 	float fade_to;
 	uint sscs_index;
-	uint temporal_shadow_slot; // 0xFFFFFFFF if the shadow isn't accumulated by temporal shadows.
+	uint temporal_shadow_slot; // The slot's code (see RenderDataRD), or 0xFFFFFFFF if the shadow isn't accumulated.
 	uint bake_mode;
 	float volumetric_fog_energy;
 	vec4 shadow_bias;

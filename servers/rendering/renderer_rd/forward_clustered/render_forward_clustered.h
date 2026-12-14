@@ -123,7 +123,10 @@ public:
 			Rect2i slot_prev_rects[RenderDataRD::MAX_TEMPORAL_SHADOW_SLOTS]; // Where the history was written last frame.
 			bool slot_reset[RenderDataRD::MAX_TEMPORAL_SHADOW_SLOTS] = {};
 			Transform3D slot_prev_light_transforms[RenderDataRD::MAX_TEMPORAL_SHADOW_SLOTS]; // To follow moving lights.
-			RID resolve_uniform_buffers[RendererRD::TemporalShadows::TIER_MAX];
+			// The tiers the slots are split in, in order.
+			RendererRD::TemporalShadows::TierConfig tiers[RendererRD::TemporalShadows::MAX_TIERS];
+			uint32_t tier_count = 0;
+			RID resolve_uniform_buffers[RendererRD::TemporalShadows::MAX_TIERS];
 			RID probe_buffer;
 			// The visible surfaces, in world space, from the probe of a few frames ago. Empty until it's read back.
 			LocalVector<Vector3> probe_points;
@@ -132,7 +135,7 @@ public:
 			uint64_t last_frame = 0; // Frame number of the last frame rendered with temporal shadows.
 			uint32_t frame = 0; // Frames rendered with temporal shadows, which varies the shadow noise.
 			uint32_t history_index = 0; // History written in the current frame.
-			uint32_t slot_capacity[RendererRD::TemporalShadows::TIER_MAX] = {};
+			uint32_t slot_capacity[RendererRD::TemporalShadows::MAX_TIERS] = {};
 			bool active = false; // Whether any light is accumulated in the current frame.
 		} temporal_shadows;
 
@@ -822,6 +825,8 @@ private:
 	void _process_sscs(Ref<RenderSceneBuffersRD> p_render_buffers, const Projection *p_projections, const Transform3D &p_transform, const LocalVector<int> &p_contact_shadows, const RenderShadowData *p_render_shadows, float p_taa_frame_count);
 	void _copy_framebuffer_to_ss_effects(Ref<RenderSceneBuffersRD> p_render_buffers, bool p_use_ssil, bool p_use_ssr);
 	void _pre_opaque_render(RenderDataRD *p_render_data, bool p_use_ssao, bool p_use_ssil, bool p_use_ssr, bool p_use_sscs, bool p_use_gi, const RID *p_normal_roughness_slices, const RID *p_voxel_gi_buffer_slices);
+	// Fills r_tiers with the tiers of the temporal shadows slots, and returns their count.
+	uint32_t _get_temporal_shadow_tiers(RendererRD::TemporalShadows::TierConfig *r_tiers) const;
 	bool _update_temporal_shadow_slots(RenderDataRD *p_render_data, Ref<RenderBufferDataForwardClustered> &p_rb_data);
 	void _process_temporal_shadows(RenderDataRD *p_render_data, const RID *p_normal_roughness_slices);
 	static void _temporal_shadow_probe_received(const Vector<uint8_t> &p_data, Ref<RenderBufferDataForwardClustered> p_rb_data, const Transform3D &p_cam_transform);

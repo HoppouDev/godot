@@ -34,26 +34,25 @@
 #include "servers/rendering/renderer_rd/storage_rd/render_data_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/render_scene_buffers_rd.h"
 
-#define RB_SCOPE_TEMPORAL_SHADOWS SNAME("rb_temporal_shadows")
-#define RB_SCOPE_TEMPORAL_SHADOWS_HALF SNAME("rb_temporal_shadows_half")
-
 namespace RendererRD {
 
 // Accumulates the soft shadows of a few lights over frames to hide the noise of their filtering.
 // Each frame, the shadow of every slotted light is evaluated into a mask from the depth pre-pass, then
 // blended into that light's history, reprojected with the motion vectors.
-// The lights that cover the most of the screen are accumulated at full resolution, and the next ones
-// at half resolution, which costs about a quarter as much.
+// The slots are split in tiers: the best-ranked lights fill the first tier, the next ones the second,
+// and so on. Each tier accumulates at its own resolution, as a reduced resolution costs much less.
 class TemporalShadows {
 public:
-	enum Tier {
-		TIER_FULL_RESOLUTION,
-		TIER_HALF_RESOLUTION,
-		TIER_MAX,
-	};
+	static constexpr uint32_t MAX_TIERS = RenderDataRD::MAX_TEMPORAL_SHADOW_TIERS;
+	// The most slots one tier can have. The shader sizes its arrays with the same value.
+	static constexpr uint32_t MAX_SLOTS = 16;
+	static_assert(MAX_SLOTS == 16, "Update MAX_SLOTS in temporal_shadows.glsl too.");
+	static_assert(MAX_TIERS == 4, "Update the tier arrays of scene_forward_clustered_inc.glsl and the slot codes too.");
 
-	// The most slots one tier can have.
-	static constexpr uint32_t MAX_SLOTS = MAX(RenderDataRD::MAX_TEMPORAL_SHADOW_FULL_RESOLUTION_SLOTS, RenderDataRD::MAX_TEMPORAL_SHADOW_HALF_RESOLUTION_SLOTS);
+	struct TierConfig {
+		uint32_t divisor = 1; // Screen pixels per texel along each axis: 1, 2 or 4.
+		uint32_t slot_count = 0;
+	};
 
 	enum LightType {
 		LIGHT_TYPE_DIRECTIONAL,
@@ -73,8 +72,8 @@ public:
 	static constexpr uint32_t PROBE_WIDTH = 64;
 	static constexpr uint32_t PROBE_HEIGHT = 36;
 	static uint32_t get_probe_buffer_size();
-	// Whether process() writes the probe points for a screen of p_screen_size pixels.
-	static bool is_probe_written(const Size2i &p_screen_size);
+	// Whether a tier with p_texel_count texels has a texel at the center of every probe cell.
+	static bool can_write_probe(const Size2i &p_texel_count);
 
 	// Where a positional light reaches, to evaluate its attenuation like the scene shaders do.
 	struct LightReach {
@@ -98,6 +97,10 @@ public:
 	// The score of a light that already has a slot is multiplied by p_hysteresis, so slots don't flicker
 	// between lights with similar scores.
 	static void assign_slots(const SlotCandidate *p_candidates, uint32_t p_candidate_count, RID *r_slots, uint32_t p_slot_count, float p_hysteresis = 1.5f);
+	// Assigns the candidates to the slots of p_tier_count tiers with p_tier_slot_counts slots each, laid out one
+	// tier after the other in r_slots: the best-ranked candidates fill the first tier, the next ones the
+	// second, and so on, with the hysteresis of assign_slots() within each tier.
+	static void assign_tiers(const SlotCandidate *p_candidates, uint32_t p_candidate_count, const uint32_t *p_tier_slot_counts, uint32_t p_tier_count, RID *r_slots);
 
 	struct Slot {
 		uint32_t index = 0; // Slot index within its tier, which selects the history layer.
@@ -126,7 +129,9 @@ public:
 		RID normal_roughness[RendererSceneRender::MAX_RENDER_VIEWS]; // One per view.
 		Transform3D view_to_prev_view; // From the current to the previous camera space.
 
-		Tier tier = TIER_FULL_RESOLUTION;
+		uint32_t tier = 0; // Selects the tier's buffers.
+		uint32_t divisor = 1; // The tier's resolution divisor.
+		bool write_probe = false; // Whether this tier's depth pass writes the probe points.
 		const Slot *slots = nullptr;
 		uint32_t slot_count = 0;
 		uint32_t history_index = 0; // History written this frame, the other one is last frame's.
@@ -142,22 +147,25 @@ public:
 	TemporalShadows(uint32_t p_max_directional_lights);
 	~TemporalShadows();
 
-	// Allocates the buffers of p_tier for p_slot_capacity slots. Returns true if they were (re)allocated,
-	// which leaves the history undefined.
-	bool ensure_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, Tier p_tier, uint32_t p_slot_capacity);
+	// The render buffers scope of the buffers of tier p_tier.
+	static StringName get_tier_scope(uint32_t p_tier);
+
+	// Allocates the buffers of tier p_tier, with a resolution divisor of p_divisor, for p_slot_capacity slots.
+	// Returns true if they were (re)allocated, which leaves the history undefined.
+	bool ensure_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, uint32_t p_tier, uint32_t p_divisor, uint32_t p_slot_capacity);
 	void process(Ref<RenderSceneBuffersRD> p_render_buffers, const ProcessParams &p_params);
 
 	static uint32_t get_resolve_uniform_buffer_size();
-	// The size of the buffers of p_tier for a screen of p_screen_size pixels, and the rect of them that
-	// covers p_screen_rect.
-	static Size2i get_tier_size(Tier p_tier, const Size2i &p_screen_size);
-	static Rect2i get_tier_rect(Tier p_tier, const Rect2i &p_screen_rect);
+	// The size of the buffers of a tier with a resolution divisor of p_divisor for a screen of p_screen_size
+	// pixels, and the rect of them that covers p_screen_rect.
+	static Size2i get_tier_size(uint32_t p_divisor, const Size2i &p_screen_size);
+	static Rect2i get_tier_rect(uint32_t p_divisor, const Rect2i &p_screen_rect);
 
-	// The accumulated shadows of p_tier written in the history with p_history_index, one layer per slot and
-	// view. Returns an invalid RID if the buffers aren't allocated.
-	RID get_history_texture(Ref<RenderSceneBuffersRD> p_render_buffers, Tier p_tier, uint32_t p_history_index) const;
-	// The linear depth the history of p_tier with p_history_index was accumulated for, one layer per view.
-	RID get_linear_depth_texture(Ref<RenderSceneBuffersRD> p_render_buffers, Tier p_tier, uint32_t p_history_index) const;
+	// The accumulated shadows of tier p_tier written in the history with p_history_index, one layer per slot
+	// and view. Returns an invalid RID if the buffers aren't allocated.
+	RID get_history_texture(Ref<RenderSceneBuffersRD> p_render_buffers, uint32_t p_tier, uint32_t p_history_index) const;
+	// The linear depth the history of tier p_tier with p_history_index was accumulated for, one layer per view.
+	RID get_linear_depth_texture(Ref<RenderSceneBuffersRD> p_render_buffers, uint32_t p_tier, uint32_t p_history_index) const;
 
 private:
 	enum Mode {
