@@ -3237,6 +3237,10 @@
 		<member name="rendering/lights_and_shadows/positional_shadow/soft_shadow_filter_quality.mobile" type="int" setter="" getter="" default="0">
 			Lower-end override for [member rendering/lights_and_shadows/positional_shadow/soft_shadow_filter_quality] on mobile devices, due to performance concerns or driver support.
 		</member>
+		<member name="rendering/lights_and_shadows/temporal_shadow_settings" type="String" setter="" getter="" default="&quot;&quot;">
+			The path of the [TemporalShadowSettings] of the default screen [Viewport] and of the editor's 3D viewports, used with [member rendering/lights_and_shadows/use_temporal_shadows]. If empty, the defaults of [TemporalShadowSettings] are used.
+			[b]Note:[/b] This property is only read when the project starts. To change the settings at runtime, set [member Viewport.temporal_shadow_settings] on the root [Viewport] instead.
+		</member>
 		<member name="rendering/lights_and_shadows/tighter_shadow_caster_culling" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], items that cannot cast shadows into the view frustum will not be rendered into shadow maps.
 			This can increase performance.

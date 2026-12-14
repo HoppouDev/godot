@@ -1,0 +1,125 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="TemporalShadowSettings" inherits="Resource" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
+	<brief_description>
+		Settings of the temporal shadows of a [Viewport].
+	</brief_description>
+	<description>
+		Configures how a [Viewport] accumulates soft shadows over frames when [member Viewport.use_temporal_shadows] is enabled, which hides the noise of their filtering. Assign it to [member Viewport.temporal_shadow_settings], or to [member ProjectSettings.rendering/lights_and_shadows/temporal_shadow_settings] for the root viewport.
+		The shadows of the lights that cast the most light on the visible surfaces are accumulated in slots, split in up to 4 tiers: the best-ranked lights fill the slots of the first tier, the next ones those of the second tier, and so on. Each tier has its own resolution, sample quality and clamping, so that the lights that matter most get the best quality, and the next ones cost less. Other lights keep the regular shadow filtering. By default, there are 2 tiers: 4 lights at full resolution, then 8 at half resolution.
+		Each slot uses about 16.6 MB of video memory at full resolution in 1080p, 4.1 MB at half resolution and 1 MB at quarter resolution, four times as much in 4K. The tiers can have at most 32 slots in total: [Viewport] gives the last tiers fewer slots when they have more.
+		[b]Note:[/b] Only supported in the Forward+ renderer.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="get_slot_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns the number of slots of all the tiers.
+			</description>
+		</method>
+		<method name="get_tier_resolution" qualifiers="const">
+			<return type="int" enum="TemporalShadowSettings.Resolution" />
+			<param index="0" name="tier" type="int" />
+			<description>
+				Returns the resolution of tier [param tier].
+			</description>
+		</method>
+		<method name="get_tier_sample_quality" qualifiers="const">
+			<return type="int" enum="TemporalShadowSettings.SampleQuality" />
+			<param index="0" name="tier" type="int" />
+			<description>
+				Returns the sample quality of tier [param tier].
+			</description>
+		</method>
+		<method name="get_tier_slot_count" qualifiers="const">
+			<return type="int" />
+			<param index="0" name="tier" type="int" />
+			<description>
+				Returns the number of slots of tier [param tier].
+			</description>
+		</method>
+		<method name="is_tier_using_penumbra_moments" qualifiers="const">
+			<return type="bool" />
+			<param index="0" name="tier" type="int" />
+			<description>
+				Returns [code]true[/code] if tier [param tier] measures the spread of shadows over their penumbra.
+			</description>
+		</method>
+		<method name="set_tier_resolution">
+			<return type="void" />
+			<param index="0" name="tier" type="int" />
+			<param index="1" name="resolution" type="int" enum="TemporalShadowSettings.Resolution" />
+			<description>
+				Sets the resolution at which tier [param tier] accumulates shadows.
+			</description>
+		</method>
+		<method name="set_tier_sample_quality">
+			<return type="void" />
+			<param index="0" name="tier" type="int" />
+			<param index="1" name="sample_quality" type="int" enum="TemporalShadowSettings.SampleQuality" />
+			<description>
+				Sets how many shadow samples tier [param tier] takes per pixel and frame.
+			</description>
+		</method>
+		<method name="set_tier_slot_count">
+			<return type="void" />
+			<param index="0" name="tier" type="int" />
+			<param index="1" name="slot_count" type="int" />
+			<description>
+				Sets how many lights tier [param tier] accumulates, at most 16.
+			</description>
+		</method>
+		<method name="set_tier_use_penumbra_moments">
+			<return type="void" />
+			<param index="0" name="tier" type="int" />
+			<param index="1" name="enable" type="bool" />
+			<description>
+				If [param enable] is [code]true[/code], tier [param tier] measures the spread of shadows over their penumbra to clamp their history, which reduces trails at a cost.
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="tier_count" type="int" setter="set_tier_count" getter="get_tier_count" default="2">
+			The number of tiers, at most 4.
+		</member>
+		<member name="tier_{index}/resolution" type="int" setter="" getter="" default="0">
+			The resolution at which the tier accumulates shadows. Lower resolutions cost much less, but soften shadow edges slightly.
+		</member>
+		<member name="tier_{index}/sample_quality" type="int" setter="" getter="" default="0">
+			How many shadow samples the tier takes per pixel and frame, relative to the soft shadow filter quality of the project. Fewer samples cost less, and accumulation hides most of their extra noise, though the first frames are noisier.
+		</member>
+		<member name="tier_{index}/slot_count" type="int" setter="" getter="" default="4">
+			The number of lights the tier accumulates, at most 16.
+		</member>
+		<member name="tier_{index}/use_penumbra_moments" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], the tier measures the spread of each shadow over its penumbra, instead of over a 5×5 neighborhood, to clamp its history. Moving shadows leave shorter trails, and the first frames are less noisy, but it costs about as much again as accumulating the shadow.
+		</member>
+		<member name="use_shadow_motion_vectors" type="bool" setter="set_use_shadow_motion_vectors" getter="is_using_shadow_motion_vectors" default="true">
+			If [code]true[/code], accumulated shadows follow the shadows that move because their caster or their light moves, which reduces their trails. Shadows on moving surfaces always follow them.
+		</member>
+		<member name="use_visible_surface_ranking" type="bool" setter="set_use_visible_surface_ranking" getter="is_using_visible_surface_ranking" default="true">
+			If [code]true[/code], lights rank by the light they cast on the visible surfaces, which a small sample of the depth buffer tells, read back a few frames later. If [code]false[/code], lights rank by their energy and how much of the screen their range covers.
+		</member>
+	</members>
+	<constants>
+		<constant name="RESOLUTION_FULL" value="0" enum="Resolution">
+			The tier accumulates shadows at the viewport's resolution.
+		</constant>
+		<constant name="RESOLUTION_HALF" value="1" enum="Resolution">
+			The tier accumulates shadows at half the viewport's resolution, which costs about a quarter.
+		</constant>
+		<constant name="RESOLUTION_QUARTER" value="2" enum="Resolution">
+			The tier accumulates shadows at a quarter of the viewport's resolution, which costs about a sixteenth. Thin objects and depth edges fall back to the regular shadow filtering more often.
+		</constant>
+		<constant name="SAMPLE_QUALITY_PROJECT" value="0" enum="SampleQuality">
+			The tier takes as many shadow samples as the soft shadow filter quality of the project.
+		</constant>
+		<constant name="SAMPLE_QUALITY_REDUCED" value="1" enum="SampleQuality">
+			The tier takes the shadow samples of one soft shadow filter quality level lower than the project, but no lower than Soft Very Low.
+		</constant>
+		<constant name="SAMPLE_QUALITY_MINIMUM" value="2" enum="SampleQuality">
+			The tier takes the shadow samples of the Soft Very Low soft shadow filter quality. Penumbrae of lights with a size can differ visibly from the other qualities.
+		</constant>
+	</constants>
+</class>

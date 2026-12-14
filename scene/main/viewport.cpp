@@ -68,6 +68,7 @@ STATIC_ASSERT_INCOMPLETE_TYPE(class, RenderingServer);
 #include "scene/3d/audio_listener_3d.h"
 #include "scene/3d/camera_3d.h"
 #include "scene/3d/world_environment.h"
+#include "scene/resources/3d/temporal_shadow_settings.h"
 #include "scene/resources/3d/world_3d.h"
 #endif // _3D_DISABLED
 
@@ -4900,6 +4901,66 @@ Ref<World3D> Viewport::get_world_3d() const {
 	return world_3d;
 }
 
+void Viewport::set_temporal_shadow_settings(const Ref<TemporalShadowSettings> &p_settings) {
+	ERR_MAIN_THREAD_GUARD;
+	if (temporal_shadow_settings == p_settings) {
+		return;
+	}
+	if (temporal_shadow_settings.is_valid()) {
+		temporal_shadow_settings->disconnect_changed(callable_mp(this, &Viewport::_update_temporal_shadow_settings));
+	}
+	temporal_shadow_settings = p_settings;
+	if (temporal_shadow_settings.is_valid()) {
+		temporal_shadow_settings->connect_changed(callable_mp(this, &Viewport::_update_temporal_shadow_settings));
+	}
+	_update_temporal_shadow_settings();
+}
+
+Ref<TemporalShadowSettings> Viewport::get_temporal_shadow_settings() const {
+	ERR_READ_THREAD_GUARD_V(Ref<TemporalShadowSettings>());
+	return temporal_shadow_settings;
+}
+
+void Viewport::_update_temporal_shadow_settings() {
+	// Without settings, the defaults of TemporalShadowSettings, which are the RenderingServer's.
+	Ref<TemporalShadowSettings> settings = temporal_shadow_settings;
+	if (settings.is_null()) {
+		settings.instantiate();
+	}
+
+	// The tiers, trimmed to the slots the RenderingServer accepts, and the other settings, in a form that
+	// tells if anything changed.
+	Vector<int> tiers;
+	int slots_left = TemporalShadowSettings::MAX_SLOTS;
+	for (int i = 0; i < settings->get_tier_count(); i++) {
+		const int slot_count = MIN(settings->get_tier_slot_count(i), slots_left);
+		slots_left -= slot_count;
+		tiers.push_back(settings->get_tier_resolution(i));
+		tiers.push_back(slot_count);
+		tiers.push_back(settings->get_tier_sample_quality(i));
+		tiers.push_back(settings->is_tier_using_penumbra_moments(i));
+	}
+	if (settings->get_slot_count() > TemporalShadowSettings::MAX_SLOTS) {
+		WARN_PRINT(vformat("The tiers of temporal shadows have %d slots, but at most %d are used. The last tiers get fewer slots.", settings->get_slot_count(), TemporalShadowSettings::MAX_SLOTS));
+	}
+	tiers.push_back(settings->is_using_shadow_motion_vectors());
+	tiers.push_back(settings->is_using_visible_surface_ranking());
+	if (tiers == sent_temporal_shadow_tiers) {
+		return;
+	}
+	sent_temporal_shadow_tiers = tiers;
+
+	// Without tiers, setting each tier can't exceed the slots allowed in total.
+	RenderingServer *rs = RenderingServer::get_singleton();
+	rs->viewport_set_temporal_shadow_tier_count(viewport, 0);
+	for (int i = 0; i < settings->get_tier_count(); i++) {
+		rs->viewport_set_temporal_shadow_tier(viewport, i, RSE::ViewportTemporalShadowResolution(tiers[i * 4]), tiers[i * 4 + 1], RSE::ViewportTemporalShadowSampleQuality(tiers[i * 4 + 2]), tiers[i * 4 + 3]);
+	}
+	rs->viewport_set_temporal_shadow_tier_count(viewport, settings->get_tier_count());
+	rs->viewport_set_temporal_shadow_motion_vectors(viewport, settings->is_using_shadow_motion_vectors());
+	rs->viewport_set_temporal_shadow_visible_surface_ranking(viewport, settings->is_using_visible_surface_ranking());
+}
+
 Ref<World3D> Viewport::find_world_3d() const {
 	ERR_READ_THREAD_GUARD_V(Ref<World3D>());
 	if (own_world_3d.is_valid()) {
@@ -5370,6 +5431,9 @@ void Viewport::_bind_methods() {
 #ifndef _3D_DISABLED
 	ClassDB::bind_method(D_METHOD("set_world_3d", "world_3d"), &Viewport::set_world_3d);
 	ClassDB::bind_method(D_METHOD("get_world_3d"), &Viewport::get_world_3d);
+
+	ClassDB::bind_method(D_METHOD("set_temporal_shadow_settings", "settings"), &Viewport::set_temporal_shadow_settings);
+	ClassDB::bind_method(D_METHOD("get_temporal_shadow_settings"), &Viewport::get_temporal_shadow_settings);
 	ClassDB::bind_method(D_METHOD("find_world_3d"), &Viewport::find_world_3d);
 
 	ClassDB::bind_method(D_METHOD("set_use_own_world_3d", "enable"), &Viewport::set_use_own_world_3d);
@@ -5430,6 +5494,9 @@ void Viewport::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "screen_space_aa", PROPERTY_HINT_ENUM, "Disabled (Fastest),FXAA (Fast),SMAA (Average)"), "set_screen_space_aa", "get_screen_space_aa");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "use_taa"), "set_use_taa", "is_using_taa");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "use_temporal_shadows"), "set_use_temporal_shadows", "is_using_temporal_shadows");
+#ifndef _3D_DISABLED
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "temporal_shadow_settings", PROPERTY_HINT_RESOURCE_TYPE, TemporalShadowSettings::get_class_static()), "set_temporal_shadow_settings", "get_temporal_shadow_settings");
+#endif // _3D_DISABLED
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "use_debanding"), "set_use_debanding", "is_using_debanding");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "use_occlusion_culling"), "set_use_occlusion_culling", "is_using_occlusion_culling");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "mesh_lod_threshold", PROPERTY_HINT_RANGE, "0,1024,0.1"), "set_mesh_lod_threshold", "get_mesh_lod_threshold");

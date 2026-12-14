@@ -4496,7 +4496,7 @@
 			<param index="0" name="viewport" type="RID" />
 			<param index="1" name="enable" type="bool" />
 			<description>
-				If [code]true[/code], temporal shadows follow shadows that move because their caster or their light moves, which reduces their trails. Shadows on moving surfaces always follow them.
+				If [code]true[/code], temporal shadows follow shadows that move because their caster or their light moves, which reduces their trails. Shadows on moving surfaces always follow them. Equivalent to [member TemporalShadowSettings.use_shadow_motion_vectors].
 			</description>
 		</method>
 		<method name="viewport_set_temporal_shadow_tier">
@@ -4512,6 +4512,7 @@
 				The tier accumulates the shadows of up to [param slot_count] lights, at most 16, at [param resolution]. The tiers can have at most 32 slots in total. Each slot uses about 16.6 MB of video memory at full resolution in 1080p, 4.1 MB at half resolution and 1 MB at quarter resolution, four times as much in 4K.
 				[param sample_quality] sets how many shadow samples the tier takes per pixel and frame: fewer samples cost less, and accumulation hides most of their extra noise.
 				If [param use_penumbra_moments] is [code]true[/code], the tier measures the spread of each shadow over its penumbra to clamp its history, which reduces trails and the noise of the first frames, at about the cost of accumulating the shadow again.
+				Equivalent to the tier properties of [TemporalShadowSettings].
 			</description>
 		</method>
 		<method name="viewport_set_temporal_shadow_tier_count">
@@ -4519,7 +4520,7 @@
 			<param index="0" name="viewport" type="RID" />
 			<param index="1" name="count" type="int" />
 			<description>
-				Sets how many tiers of [method viewport_set_temporal_shadow_tier] the temporal shadows of [param viewport] use, at most 4. By default, it has 2 tiers: 4 lights at full resolution, then 8 at half resolution.
+				Sets how many tiers of [method viewport_set_temporal_shadow_tier] the temporal shadows of [param viewport] use, at most 4. By default, it has 2 tiers: 4 lights at full resolution, then 8 at half resolution. Equivalent to [member TemporalShadowSettings.tier_count].
 			</description>
 		</method>
 		<method name="viewport_set_temporal_shadow_visible_surface_ranking">
@@ -4527,7 +4528,7 @@
 			<param index="0" name="viewport" type="RID" />
 			<param index="1" name="enable" type="bool" />
 			<description>
-				If [code]true[/code], temporal shadows rank lights by the light they cast on the visible surfaces, which a small sample of the depth buffer tells, read back a few frames later. If [code]false[/code], they rank lights by their energy and how much of the screen their range covers.
+				If [code]true[/code], temporal shadows rank lights by the light they cast on the visible surfaces, which a small sample of the depth buffer tells, read back a few frames later. If [code]false[/code], they rank lights by their energy and how much of the screen their range covers. Equivalent to [member TemporalShadowSettings.use_visible_surface_ranking].
 			</description>
 		</method>
 		<method name="viewport_set_texture_mipmap_bias">

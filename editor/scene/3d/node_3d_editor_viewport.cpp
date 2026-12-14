@@ -71,6 +71,7 @@
 #include "scene/main/node.h"
 #include "scene/main/scene_tree.h"
 #include "scene/property_utils.h"
+#include "scene/resources/3d/temporal_shadow_settings.h"
 #include "scene/resources/gradient.h"
 #include "scene/resources/immediate_mesh.h"
 #include "scene/resources/packed_scene.h"
@@ -3172,6 +3173,12 @@ void Node3DEditorViewport::_project_settings_changed() {
 	viewport->set_use_taa(use_taa);
 	const bool use_temporal_shadows = GLOBAL_GET("rendering/lights_and_shadows/use_temporal_shadows");
 	viewport->set_use_temporal_shadows(use_temporal_shadows);
+	const String temporal_shadow_settings_path = String(GLOBAL_GET("rendering/lights_and_shadows/temporal_shadow_settings")).strip_edges();
+	Ref<TemporalShadowSettings> temporal_shadow_settings;
+	if (!temporal_shadow_settings_path.is_empty()) {
+		temporal_shadow_settings = ResourceLoader::load(temporal_shadow_settings_path);
+	}
+	viewport->set_temporal_shadow_settings(temporal_shadow_settings);
 
 	const bool transparent_background = GLOBAL_GET("rendering/viewport/transparent_background");
 	viewport->set_transparent_background(transparent_background);

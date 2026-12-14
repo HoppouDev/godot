@@ -62,6 +62,7 @@ STATIC_ASSERT_INCOMPLETE_TYPE(class, RenderingServer);
 
 #ifndef _3D_DISABLED
 #include "scene/3d/node_3d.h"
+#include "scene/resources/3d/temporal_shadow_settings.h"
 #include "scene/resources/3d/world_3d.h"
 #endif // _3D_DISABLED
 
@@ -2160,6 +2161,17 @@ SceneTree::SceneTree() {
 
 	const bool use_temporal_shadows = GLOBAL_DEF("rendering/lights_and_shadows/use_temporal_shadows", false);
 	root->set_use_temporal_shadows(use_temporal_shadows);
+#ifndef _3D_DISABLED
+	const String temporal_shadow_settings_path = GLOBAL_DEF(PropertyInfo(Variant::STRING, "rendering/lights_and_shadows/temporal_shadow_settings", PROPERTY_HINT_FILE, "*.tres,*.res"), "");
+	if (!temporal_shadow_settings_path.strip_edges().is_empty()) {
+		Ref<TemporalShadowSettings> temporal_shadow_settings = ResourceLoader::load(temporal_shadow_settings_path.strip_edges());
+		if (temporal_shadow_settings.is_valid()) {
+			root->set_temporal_shadow_settings(temporal_shadow_settings);
+		} else {
+			ERR_PRINT("The temporal shadow settings of the project setting \"rendering/lights_and_shadows/temporal_shadow_settings\" could not be loaded.");
+		}
+	}
+#endif // _3D_DISABLED
 
 	const bool use_debanding = GLOBAL_GET("rendering/anti_aliasing/quality/use_debanding");
 	root->set_use_debanding(use_debanding);

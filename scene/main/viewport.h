@@ -52,6 +52,7 @@ class World2D;
 class AudioListener3D;
 class Camera3D;
 class CollisionObject3D;
+class TemporalShadowSettings;
 class World3D;
 #endif // _3D_DISABLED
 
@@ -866,6 +867,11 @@ private:
 
 	Ref<World3D> world_3d;
 	Ref<World3D> own_world_3d;
+
+	Ref<TemporalShadowSettings> temporal_shadow_settings;
+	// What was last sent to the RenderingServer, which reallocates the buffers of temporal shadows when they change.
+	Vector<int> sent_temporal_shadow_tiers;
+	void _update_temporal_shadow_settings();
 	void _own_world_3d_changed();
 	void _propagate_enter_world_3d(Node *p_node);
 	void _propagate_exit_world_3d(Node *p_node);
@@ -889,6 +895,9 @@ public:
 
 	void set_world_3d(const Ref<World3D> &p_world_3d);
 	Ref<World3D> get_world_3d() const;
+
+	void set_temporal_shadow_settings(const Ref<TemporalShadowSettings> &p_settings);
+	Ref<TemporalShadowSettings> get_temporal_shadow_settings() const;
 	Ref<World3D> find_world_3d() const;
 	void set_use_own_world_3d(bool p_use_own_world_3d);
 	bool is_using_own_world_3d() const;
