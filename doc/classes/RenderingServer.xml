@@ -4491,6 +4491,45 @@
 				If [code]true[/code], canvas item vertices (i.e. polygon points) are snapped to the nearest pixel when rendering. This can lead to a crisper appearance at the cost of less smooth movement, especially when [Camera2D] smoothing is enabled. Equivalent to [member ProjectSettings.rendering/2d/snap/snap_2d_vertices_to_pixel].
 			</description>
 		</method>
+		<method name="viewport_set_temporal_shadow_motion_vectors">
+			<return type="void" />
+			<param index="0" name="viewport" type="RID" />
+			<param index="1" name="enable" type="bool" />
+			<description>
+				If [code]true[/code], temporal shadows follow shadows that move because their caster or their light moves, which reduces their trails. Shadows on moving surfaces always follow them.
+			</description>
+		</method>
+		<method name="viewport_set_temporal_shadow_tier">
+			<return type="void" />
+			<param index="0" name="viewport" type="RID" />
+			<param index="1" name="tier" type="int" />
+			<param index="2" name="resolution" type="int" enum="RenderingServer.ViewportTemporalShadowResolution" />
+			<param index="3" name="slot_count" type="int" />
+			<param index="4" name="sample_quality" type="int" enum="RenderingServer.ViewportTemporalShadowSampleQuality" />
+			<param index="5" name="use_penumbra_moments" type="bool" />
+			<description>
+				Sets tier [param tier] of the temporal shadows of [param viewport]: the lights that rank best fill the slots of the first tier, the next ones those of the second tier, and so on (see [method viewport_set_temporal_shadow_tier_count]). Lights rank higher the more light they cast on the visible surfaces.
+				The tier accumulates the shadows of up to [param slot_count] lights, at most 16, at [param resolution]. The tiers can have at most 32 slots in total. Each slot uses about 16.6 MB of video memory at full resolution in 1080p, 4.1 MB at half resolution and 1 MB at quarter resolution, four times as much in 4K.
+				[param sample_quality] sets how many shadow samples the tier takes per pixel and frame: fewer samples cost less, and accumulation hides most of their extra noise.
+				If [param use_penumbra_moments] is [code]true[/code], the tier measures the spread of each shadow over its penumbra to clamp its history, which reduces trails and the noise of the first frames, at about the cost of accumulating the shadow again.
+			</description>
+		</method>
+		<method name="viewport_set_temporal_shadow_tier_count">
+			<return type="void" />
+			<param index="0" name="viewport" type="RID" />
+			<param index="1" name="count" type="int" />
+			<description>
+				Sets how many tiers of [method viewport_set_temporal_shadow_tier] the temporal shadows of [param viewport] use, at most 4. By default, it has 2 tiers: 4 lights at full resolution, then 8 at half resolution.
+			</description>
+		</method>
+		<method name="viewport_set_temporal_shadow_visible_surface_ranking">
+			<return type="void" />
+			<param index="0" name="viewport" type="RID" />
+			<param index="1" name="enable" type="bool" />
+			<description>
+				If [code]true[/code], temporal shadows rank lights by the light they cast on the visible surfaces, which a small sample of the depth buffer tells, read back a few frames later. If [code]false[/code], they rank lights by their energy and how much of the screen their range covers.
+			</description>
+		</method>
 		<method name="viewport_set_texture_mipmap_bias">
 			<return type="void" />
 			<param index="0" name="viewport" type="RID" />
@@ -5553,6 +5592,30 @@
 		</constant>
 		<constant name="VIEWPORT_SCREEN_SPACE_AA_MAX" value="3" enum="ViewportScreenSpaceAA">
 			Represents the size of the [enum ViewportScreenSpaceAA] enum.
+		</constant>
+		<constant name="VIEWPORT_TEMPORAL_SHADOW_RESOLUTION_FULL" value="0" enum="ViewportTemporalShadowResolution">
+			The tier accumulates shadows at the viewport's resolution.
+		</constant>
+		<constant name="VIEWPORT_TEMPORAL_SHADOW_RESOLUTION_HALF" value="1" enum="ViewportTemporalShadowResolution">
+			The tier accumulates shadows at half the viewport's resolution, which costs about a quarter, but softens shadow edges slightly.
+		</constant>
+		<constant name="VIEWPORT_TEMPORAL_SHADOW_RESOLUTION_QUARTER" value="2" enum="ViewportTemporalShadowResolution">
+			The tier accumulates shadows at a quarter of the viewport's resolution, which costs about a sixteenth. Thin objects and depth edges fall back to the regular shadow filtering more often.
+		</constant>
+		<constant name="VIEWPORT_TEMPORAL_SHADOW_RESOLUTION_MAX" value="3" enum="ViewportTemporalShadowResolution">
+			Represents the size of the [enum ViewportTemporalShadowResolution] enum.
+		</constant>
+		<constant name="VIEWPORT_TEMPORAL_SHADOW_SAMPLE_QUALITY_PROJECT" value="0" enum="ViewportTemporalShadowSampleQuality">
+			The tier takes as many shadow samples as the soft shadow filter quality of the project (see [member ProjectSettings.rendering/lights_and_shadows/positional_shadow/soft_shadow_filter_quality] and [member ProjectSettings.rendering/lights_and_shadows/directional_shadow/soft_shadow_filter_quality]).
+		</constant>
+		<constant name="VIEWPORT_TEMPORAL_SHADOW_SAMPLE_QUALITY_REDUCED" value="1" enum="ViewportTemporalShadowSampleQuality">
+			The tier takes the shadow samples of one soft shadow filter quality level lower than the project, but no lower than Soft Very Low.
+		</constant>
+		<constant name="VIEWPORT_TEMPORAL_SHADOW_SAMPLE_QUALITY_MINIMUM" value="2" enum="ViewportTemporalShadowSampleQuality">
+			The tier takes the shadow samples of the Soft Very Low soft shadow filter quality. Penumbrae of lights with a size can differ visibly from the other qualities.
+		</constant>
+		<constant name="VIEWPORT_TEMPORAL_SHADOW_SAMPLE_QUALITY_MAX" value="3" enum="ViewportTemporalShadowSampleQuality">
+			Represents the size of the [enum ViewportTemporalShadowSampleQuality] enum.
 		</constant>
 		<constant name="VIEWPORT_OCCLUSION_BUILD_QUALITY_LOW" value="0" enum="ViewportOcclusionCullingBuildQuality">
 			Low occlusion culling BVH build quality (as defined by Embree). Results in the lowest CPU usage, but least effective culling.

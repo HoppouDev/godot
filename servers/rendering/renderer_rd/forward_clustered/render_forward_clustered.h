@@ -826,7 +826,7 @@ private:
 	void _copy_framebuffer_to_ss_effects(Ref<RenderSceneBuffersRD> p_render_buffers, bool p_use_ssil, bool p_use_ssr);
 	void _pre_opaque_render(RenderDataRD *p_render_data, bool p_use_ssao, bool p_use_ssil, bool p_use_ssr, bool p_use_sscs, bool p_use_gi, const RID *p_normal_roughness_slices, const RID *p_voxel_gi_buffer_slices);
 	// Fills r_tiers with the tiers of the temporal shadows slots, and returns their count.
-	uint32_t _get_temporal_shadow_tiers(RendererRD::TemporalShadows::TierConfig *r_tiers) const;
+	uint32_t _get_temporal_shadow_tiers(const Ref<RenderSceneBuffersRD> &p_render_buffers, RendererRD::TemporalShadows::TierConfig *r_tiers) const;
 	bool _update_temporal_shadow_slots(RenderDataRD *p_render_data, Ref<RenderBufferDataForwardClustered> &p_rb_data);
 	void _process_temporal_shadows(RenderDataRD *p_render_data, const RID *p_normal_roughness_slices);
 	static void _temporal_shadow_probe_received(const Vector<uint8_t> &p_data, Ref<RenderBufferDataForwardClustered> p_rb_data, const Transform3D &p_cam_transform);

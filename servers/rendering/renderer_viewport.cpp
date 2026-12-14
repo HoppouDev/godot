@@ -307,6 +307,7 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 			rb_config.set_use_taa(use_taa);
 			// TAA and temporal upscalers already average the shadow noise over frames.
 			rb_config.set_use_temporal_shadows(p_viewport->use_temporal_shadows && !use_taa && scaling_type != RSE::VIEWPORT_SCALING_3D_TYPE_TEMPORAL);
+			rb_config.set_temporal_shadows(p_viewport->temporal_shadows);
 			rb_config.set_use_debanding(p_viewport->use_debanding);
 
 			p_viewport->render_buffers->configure(&rb_config);
@@ -1518,6 +1519,68 @@ void RendererViewport::viewport_set_use_temporal_shadows(RID p_viewport, bool p_
 		num_viewports_with_motion_vectors += motion_vectors_after ? 1 : -1;
 	}
 
+	_configure_3d_render_buffers(viewport);
+}
+
+// The settings below only reconfigure the render buffers when they change. Unlike the use of temporal
+// shadows, they don't warn on other renderers, as viewports set them all.
+
+void RendererViewport::viewport_set_temporal_shadow_tier_count(RID p_viewport, int p_count) {
+	Viewport *viewport = viewport_owner.get_or_null(p_viewport);
+	ERR_FAIL_NULL(viewport);
+	ERR_FAIL_INDEX_MSG(p_count, int(TemporalShadowsConfig::MAX_TIERS) + 1, vformat("Temporal shadows can have at most %d tiers.", TemporalShadowsConfig::MAX_TIERS));
+
+	TemporalShadowsConfig temporal_shadows = viewport->temporal_shadows;
+	temporal_shadows.tier_count = p_count;
+	ERR_FAIL_COND_MSG(temporal_shadows.get_slot_count() > TemporalShadowsConfig::MAX_SLOTS, vformat("The tiers of temporal shadows can have at most %d slots in total.", TemporalShadowsConfig::MAX_SLOTS));
+	if (viewport->temporal_shadows.tier_count == uint32_t(p_count)) {
+		return;
+	}
+	viewport->temporal_shadows = temporal_shadows;
+	_configure_3d_render_buffers(viewport);
+}
+
+void RendererViewport::viewport_set_temporal_shadow_tier(RID p_viewport, int p_tier, RSE::ViewportTemporalShadowResolution p_resolution, int p_slot_count, RSE::ViewportTemporalShadowSampleQuality p_sample_quality, bool p_use_penumbra_moments) {
+	Viewport *viewport = viewport_owner.get_or_null(p_viewport);
+	ERR_FAIL_NULL(viewport);
+	ERR_FAIL_INDEX(p_tier, int(TemporalShadowsConfig::MAX_TIERS));
+	ERR_FAIL_INDEX(p_resolution, RSE::VIEWPORT_TEMPORAL_SHADOW_RESOLUTION_MAX);
+	ERR_FAIL_INDEX_MSG(p_slot_count, int(TemporalShadowsConfig::MAX_TIER_SLOTS) + 1, vformat("A tier of temporal shadows can have at most %d slots.", TemporalShadowsConfig::MAX_TIER_SLOTS));
+	ERR_FAIL_INDEX(p_sample_quality, RSE::VIEWPORT_TEMPORAL_SHADOW_SAMPLE_QUALITY_MAX);
+
+	TemporalShadowsConfig temporal_shadows = viewport->temporal_shadows;
+	TemporalShadowsConfig::Tier &tier = temporal_shadows.tiers[p_tier];
+	tier.resolution = p_resolution;
+	tier.slot_count = p_slot_count;
+	tier.sample_quality = p_sample_quality;
+	tier.use_penumbra_moments = p_use_penumbra_moments;
+	ERR_FAIL_COND_MSG(temporal_shadows.get_slot_count() > TemporalShadowsConfig::MAX_SLOTS, vformat("The tiers of temporal shadows can have at most %d slots in total.", TemporalShadowsConfig::MAX_SLOTS));
+
+	const TemporalShadowsConfig::Tier &current = viewport->temporal_shadows.tiers[p_tier];
+	if (current.resolution == tier.resolution && current.slot_count == tier.slot_count && current.sample_quality == tier.sample_quality && current.use_penumbra_moments == tier.use_penumbra_moments) {
+		return;
+	}
+	viewport->temporal_shadows = temporal_shadows;
+	_configure_3d_render_buffers(viewport);
+}
+
+void RendererViewport::viewport_set_temporal_shadow_motion_vectors(RID p_viewport, bool p_enable) {
+	Viewport *viewport = viewport_owner.get_or_null(p_viewport);
+	ERR_FAIL_NULL(viewport);
+	if (viewport->temporal_shadows.use_shadow_motion_vectors == p_enable) {
+		return;
+	}
+	viewport->temporal_shadows.use_shadow_motion_vectors = p_enable;
+	_configure_3d_render_buffers(viewport);
+}
+
+void RendererViewport::viewport_set_temporal_shadow_visible_surface_ranking(RID p_viewport, bool p_enable) {
+	Viewport *viewport = viewport_owner.get_or_null(p_viewport);
+	ERR_FAIL_NULL(viewport);
+	if (viewport->temporal_shadows.use_visible_surface_ranking == p_enable) {
+		return;
+	}
+	viewport->temporal_shadows.use_visible_surface_ranking = p_enable;
 	_configure_3d_render_buffers(viewport);
 }
 

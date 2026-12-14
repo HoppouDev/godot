@@ -554,6 +554,9 @@ void TemporalShadows::process(Ref<RenderSceneBuffersRD> p_render_buffers, const 
 			if (!slot.reset && !slot.light_position.is_equal_approx(slot.prev_light_position)) {
 				push_constant.flags |= RESOLVE_FLAG_LIGHT_MOVED;
 			}
+			if (!p_params.use_shadow_motion_vectors) {
+				push_constant.flags |= RESOLVE_FLAG_NO_SHADOW_MOTION;
+			}
 
 			RD::Uniform u_linear_depth(RD::UNIFORM_TYPE_TEXTURE, 4, linear_depth);
 			RD::Uniform u_normal_roughness(RD::UNIFORM_TYPE_TEXTURE, 6, p_params.normal_roughness[v]);

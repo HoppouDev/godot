@@ -40,6 +40,8 @@ layout(set = 0, binding = 2) uniform texture2D depth_buffer;
 
 #define FLAG_RESET (1 << 0)
 #define FLAG_LIGHT_MOVED (1 << 1)
+// Shadow motion vectors are turned off: moving shadows only rely on the clamp.
+#define FLAG_NO_SHADOW_MOTION (1 << 2)
 
 // The most slots one tier can have, see TemporalShadows::MAX_SLOTS.
 #define MAX_SLOTS 16
@@ -819,7 +821,7 @@ void main() {
 	if (!dynamic_receiver) {
 		vec3 vertex = reconstruct_view_pos(screen_pos, read_depth(screen_pos));
 		vec3 prev_vertex = vertex;
-		if (blocker_distance > 0.0 || bool(params.flags & FLAG_LIGHT_MOVED)) {
+		if (!bool(params.flags & FLAG_NO_SHADOW_MOTION) && (blocker_distance > 0.0 || bool(params.flags & FLAG_LIGHT_MOVED))) {
 			shadow_moved = get_shadow_prev_uv(vertex, center_normal_depth.xyz, blocker_distance, prev_uv, prev_vertex);
 		}
 		expected_prev_depth = -(resolve_data.view_to_prev_view * vec4(prev_vertex, 1.0)).z;

@@ -1610,11 +1610,17 @@ static Rect2i _get_sphere_screen_rect(const Vector3 &p_center, float p_radius, c
 	return Rect2i(begin, end - begin).intersection(screen_rect);
 }
 
-uint32_t RenderForwardClustered::_get_temporal_shadow_tiers(RendererRD::TemporalShadows::TierConfig *r_tiers) const {
-	// 4 lights at full resolution, then 8 at half resolution.
-	r_tiers[0] = { 1, 4, RendererRD::TemporalShadows::SAMPLE_QUALITY_PROJECT };
-	r_tiers[1] = { 2, 8, RendererRD::TemporalShadows::SAMPLE_QUALITY_PROJECT };
-	return 2;
+uint32_t RenderForwardClustered::_get_temporal_shadow_tiers(const Ref<RenderSceneBuffersRD> &p_render_buffers, RendererRD::TemporalShadows::TierConfig *r_tiers) const {
+	static_assert(RendererRD::TemporalShadows::MAX_TIERS == TemporalShadowsConfig::MAX_TIERS && RendererRD::TemporalShadows::MAX_SLOTS == TemporalShadowsConfig::MAX_TIER_SLOTS && RenderDataRD::MAX_TEMPORAL_SHADOW_SLOTS == TemporalShadowsConfig::MAX_SLOTS);
+	const TemporalShadowsConfig &config = p_render_buffers->get_temporal_shadows();
+	for (uint32_t i = 0; i < config.tier_count; i++) {
+		const TemporalShadowsConfig::Tier &tier = config.tiers[i];
+		r_tiers[i].divisor = 1 << tier.resolution;
+		r_tiers[i].slot_count = tier.slot_count;
+		r_tiers[i].sample_quality = RendererRD::TemporalShadows::SampleQuality(tier.sample_quality);
+		r_tiers[i].use_penumbra_moments = tier.use_penumbra_moments;
+	}
+	return config.tier_count;
 }
 
 bool RenderForwardClustered::_update_temporal_shadow_slots(RenderDataRD *p_render_data, Ref<RenderBufferDataForwardClustered> &p_rb_data) {
@@ -1647,7 +1653,8 @@ bool RenderForwardClustered::_update_temporal_shadow_slots(RenderDataRD *p_rende
 	float max_brightness[2] = {};
 	// A light whose rect covers this many probe samples but reaches none of their surfaces lights nothing visible.
 	const float probe_cell_area = float(screen_size.width * screen_size.height) / float(RendererRD::TemporalShadows::PROBE_WIDTH * RendererRD::TemporalShadows::PROBE_HEIGHT);
-	const bool has_probe = ts.probe_sample_count > 0;
+	// Readbacks requested before the ranking was turned off still arrive, so the setting is checked here.
+	const bool has_probe = rb->get_temporal_shadows().use_visible_surface_ranking && ts.probe_sample_count > 0;
 	const bool physical_light_units = is_using_physical_light_units();
 	uint32_t directional_index = 0;
 	for (uint32_t i = 0; i < p_render_data->lights->size(); i++) {
@@ -1765,7 +1772,7 @@ bool RenderForwardClustered::_update_temporal_shadow_slots(RenderDataRD *p_rende
 	}
 	// The best-ranked lights fill the first tier, the next ones the second, and so on. A light that moves
 	// to another tier starts over, as the tiers' resolutions can differ.
-	ts.tier_count = _get_temporal_shadow_tiers(ts.tiers);
+	ts.tier_count = _get_temporal_shadow_tiers(rb, ts.tiers);
 	uint32_t tier_slot_counts[RendererRD::TemporalShadows::MAX_TIERS];
 	uint32_t slot_count = 0;
 	for (uint32_t tier = 0; tier < ts.tier_count; tier++) {
@@ -1925,6 +1932,7 @@ void RenderForwardClustered::_process_temporal_shadows(RenderDataRD *p_render_da
 	params.view_to_prev_view = p_render_data->scene_data->prev_cam_transform.affine_inverse() * p_render_data->scene_data->cam_transform;
 	params.history_index = ts.history_index;
 	params.time_step = p_render_data->scene_data->time_step;
+	params.use_shadow_motion_vectors = rb->get_temporal_shadows().use_shadow_motion_vectors;
 	// Wrapped to keep the per-frame noise offset in quick_hash() small, where floats are precise.
 	params.frame = ts.frame % 64;
 	params.use_directional_soft_shadows = p_render_data->directional_light_soft_shadows;
@@ -1970,7 +1978,7 @@ void RenderForwardClustered::_process_temporal_shadows(RenderDataRD *p_render_da
 		params.divisor = tier_config.divisor;
 		params.use_penumbra_moments = tier_config.use_penumbra_moments;
 		// The first tier processed writes the probe, whatever its resolution.
-		params.write_probe = !probe_written && TemporalShadows::can_write_probe(TemporalShadows::get_tier_size(tier_config.divisor, rb->get_internal_size()));
+		params.write_probe = rb->get_temporal_shadows().use_visible_surface_ranking && !probe_written && TemporalShadows::can_write_probe(TemporalShadows::get_tier_size(tier_config.divisor, rb->get_internal_size()));
 		probe_written = probe_written || params.write_probe;
 		params.resolve_uniform_buffer = ts.resolve_uniform_buffers[tier];
 		params.slots = slots[tier];

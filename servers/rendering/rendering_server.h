@@ -608,6 +608,10 @@ public:
 
 	virtual void viewport_set_use_taa(RID p_viewport, bool p_use_taa) = 0;
 	virtual void viewport_set_use_temporal_shadows(RID p_viewport, bool p_use_temporal_shadows) = 0;
+	virtual void viewport_set_temporal_shadow_tier_count(RID p_viewport, int p_count) = 0;
+	virtual void viewport_set_temporal_shadow_tier(RID p_viewport, int p_tier, RSE::ViewportTemporalShadowResolution p_resolution, int p_slot_count, RSE::ViewportTemporalShadowSampleQuality p_sample_quality, bool p_use_penumbra_moments) = 0;
+	virtual void viewport_set_temporal_shadow_motion_vectors(RID p_viewport, bool p_enable) = 0;
+	virtual void viewport_set_temporal_shadow_visible_surface_ranking(RID p_viewport, bool p_enable) = 0;
 
 	virtual void viewport_set_use_debanding(RID p_viewport, bool p_use_debanding) = 0;
 
@@ -1138,6 +1142,8 @@ VARIANT_ENUM_CAST_EXT(RSE::ViewportEnvironmentMode, RenderingServer::ViewportEnv
 VARIANT_ENUM_CAST_EXT(RSE::ViewportMSAA, RenderingServer::ViewportMSAA);
 VARIANT_ENUM_CAST_EXT(RSE::ViewportAnisotropicFiltering, RenderingServer::ViewportAnisotropicFiltering);
 VARIANT_ENUM_CAST_EXT(RSE::ViewportScreenSpaceAA, RenderingServer::ViewportScreenSpaceAA);
+VARIANT_ENUM_CAST_EXT(RSE::ViewportTemporalShadowResolution, RenderingServer::ViewportTemporalShadowResolution);
+VARIANT_ENUM_CAST_EXT(RSE::ViewportTemporalShadowSampleQuality, RenderingServer::ViewportTemporalShadowSampleQuality);
 VARIANT_ENUM_CAST_EXT(RSE::ViewportRenderInfo, RenderingServer::ViewportRenderInfo);
 VARIANT_ENUM_CAST_EXT(RSE::ViewportRenderInfoType, RenderingServer::ViewportRenderInfoType);
 VARIANT_ENUM_CAST_EXT(RSE::ViewportDebugDraw, RenderingServer::ViewportDebugDraw);

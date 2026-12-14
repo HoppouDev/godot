@@ -33,6 +33,41 @@
 #include "core/object/ref_counted.h"
 #include "servers/rendering/rendering_server_enums.h"
 
+// The temporal shadows settings of a viewport, see RenderingServer::viewport_set_temporal_shadow_tier().
+struct TemporalShadowsConfig {
+	static constexpr uint32_t MAX_TIERS = 4;
+	static constexpr uint32_t MAX_TIER_SLOTS = 16;
+	static constexpr uint32_t MAX_SLOTS = 32;
+
+	struct Tier {
+		RSE::ViewportTemporalShadowResolution resolution = RSE::VIEWPORT_TEMPORAL_SHADOW_RESOLUTION_FULL;
+		uint32_t slot_count = 0;
+		RSE::ViewportTemporalShadowSampleQuality sample_quality = RSE::VIEWPORT_TEMPORAL_SHADOW_SAMPLE_QUALITY_PROJECT;
+		bool use_penumbra_moments = false;
+	};
+
+	// The best-ranked lights fill the first tier, the next ones the second, and so on.
+	Tier tiers[MAX_TIERS];
+	uint32_t tier_count = 2;
+	bool use_shadow_motion_vectors = true;
+	bool use_visible_surface_ranking = true;
+
+	uint32_t get_slot_count() const {
+		uint32_t slot_count = 0;
+		for (uint32_t i = 0; i < tier_count; i++) {
+			slot_count += tiers[i].slot_count;
+		}
+		return slot_count;
+	}
+
+	TemporalShadowsConfig() {
+		// 4 lights at full resolution, then 8 at half resolution.
+		tiers[0].slot_count = 4;
+		tiers[1].resolution = RSE::VIEWPORT_TEMPORAL_SHADOW_RESOLUTION_HALF;
+		tiers[1].slot_count = 8;
+	}
+};
+
 class RenderSceneBuffersConfiguration : public RefCounted {
 	GDCLASS(RenderSceneBuffersConfiguration, RefCounted);
 
@@ -52,6 +87,7 @@ private:
 	float texture_mipmap_bias = 0.0;
 	bool use_taa = false;
 	bool use_temporal_shadows = false;
+	TemporalShadowsConfig temporal_shadows;
 	bool use_debanding = false;
 
 protected:
@@ -93,6 +129,9 @@ public:
 
 	bool get_use_temporal_shadows() const { return use_temporal_shadows; }
 	void set_use_temporal_shadows(bool p_use_temporal_shadows) { use_temporal_shadows = p_use_temporal_shadows; }
+
+	const TemporalShadowsConfig &get_temporal_shadows() const { return temporal_shadows; }
+	void set_temporal_shadows(const TemporalShadowsConfig &p_temporal_shadows) { temporal_shadows = p_temporal_shadows; }
 
 	bool get_use_debanding() const { return use_debanding; }
 	void set_use_debanding(bool p_use_debanding) { use_debanding = p_use_debanding; }

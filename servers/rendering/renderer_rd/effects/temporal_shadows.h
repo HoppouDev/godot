@@ -158,6 +158,8 @@ public:
 		uint32_t slot_count = 0;
 		uint32_t history_index = 0; // History written this frame, the other one is last frame's.
 		float time_step = 0.0; // Seconds since the previous frame.
+		// Whether to follow shadows that move with their caster or light, see the resolve.
+		bool use_shadow_motion_vectors = true;
 		uint32_t frame = 0;
 
 		bool use_directional_soft_shadows = false;
@@ -254,6 +256,7 @@ private:
 	enum ResolveFlags {
 		RESOLVE_FLAG_RESET = 1 << 0,
 		RESOLVE_FLAG_LIGHT_MOVED = 1 << 1,
+		RESOLVE_FLAG_NO_SHADOW_MOTION = 1 << 2,
 	};
 
 	uint32_t max_directional_lights = 0;

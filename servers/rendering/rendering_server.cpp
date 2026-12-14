@@ -2912,6 +2912,10 @@ void RenderingServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("viewport_set_screen_space_aa", "viewport", "mode"), &RenderingServer::viewport_set_screen_space_aa);
 	ClassDB::bind_method(D_METHOD("viewport_set_use_taa", "viewport", "enable"), &RenderingServer::viewport_set_use_taa);
 	ClassDB::bind_method(D_METHOD("viewport_set_use_temporal_shadows", "viewport", "enable"), &RenderingServer::viewport_set_use_temporal_shadows);
+	ClassDB::bind_method(D_METHOD("viewport_set_temporal_shadow_tier_count", "viewport", "count"), &RenderingServer::viewport_set_temporal_shadow_tier_count);
+	ClassDB::bind_method(D_METHOD("viewport_set_temporal_shadow_tier", "viewport", "tier", "resolution", "slot_count", "sample_quality", "use_penumbra_moments"), &RenderingServer::viewport_set_temporal_shadow_tier);
+	ClassDB::bind_method(D_METHOD("viewport_set_temporal_shadow_motion_vectors", "viewport", "enable"), &RenderingServer::viewport_set_temporal_shadow_motion_vectors);
+	ClassDB::bind_method(D_METHOD("viewport_set_temporal_shadow_visible_surface_ranking", "viewport", "enable"), &RenderingServer::viewport_set_temporal_shadow_visible_surface_ranking);
 	ClassDB::bind_method(D_METHOD("viewport_set_use_debanding", "viewport", "enable"), &RenderingServer::viewport_set_use_debanding);
 	ClassDB::bind_method(D_METHOD("viewport_set_use_occlusion_culling", "viewport", "enable"), &RenderingServer::viewport_set_use_occlusion_culling);
 	ClassDB::bind_method(D_METHOD("viewport_set_occlusion_rays_per_thread", "rays_per_thread"), &RenderingServer::viewport_set_occlusion_rays_per_thread);
@@ -2980,6 +2984,16 @@ void RenderingServer::_bind_methods() {
 	BIND_ENUM_CONSTANT(RSE::VIEWPORT_SCREEN_SPACE_AA_FXAA);
 	BIND_ENUM_CONSTANT(RSE::VIEWPORT_SCREEN_SPACE_AA_SMAA);
 	BIND_ENUM_CONSTANT(RSE::VIEWPORT_SCREEN_SPACE_AA_MAX);
+
+	BIND_ENUM_CONSTANT(RSE::VIEWPORT_TEMPORAL_SHADOW_RESOLUTION_FULL);
+	BIND_ENUM_CONSTANT(RSE::VIEWPORT_TEMPORAL_SHADOW_RESOLUTION_HALF);
+	BIND_ENUM_CONSTANT(RSE::VIEWPORT_TEMPORAL_SHADOW_RESOLUTION_QUARTER);
+	BIND_ENUM_CONSTANT(RSE::VIEWPORT_TEMPORAL_SHADOW_RESOLUTION_MAX);
+
+	BIND_ENUM_CONSTANT(RSE::VIEWPORT_TEMPORAL_SHADOW_SAMPLE_QUALITY_PROJECT);
+	BIND_ENUM_CONSTANT(RSE::VIEWPORT_TEMPORAL_SHADOW_SAMPLE_QUALITY_REDUCED);
+	BIND_ENUM_CONSTANT(RSE::VIEWPORT_TEMPORAL_SHADOW_SAMPLE_QUALITY_MINIMUM);
+	BIND_ENUM_CONSTANT(RSE::VIEWPORT_TEMPORAL_SHADOW_SAMPLE_QUALITY_MAX);
 
 	BIND_ENUM_CONSTANT(RSE::VIEWPORT_OCCLUSION_BUILD_QUALITY_LOW);
 	BIND_ENUM_CONSTANT(RSE::VIEWPORT_OCCLUSION_BUILD_QUALITY_MEDIUM);
