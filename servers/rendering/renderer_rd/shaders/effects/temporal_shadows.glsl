@@ -164,6 +164,8 @@ layout(set = 0, binding = 11) uniform texture2D normal_roughness_buffer;
 layout(rg16f, set = 0, binding = 12) uniform restrict writeonly image2DArray mask_image;
 // Per tile of the group size, the bits of the shadow if it's the same over the tile, or TILE_VARIES.
 layout(r32ui, set = 0, binding = 13) uniform restrict writeonly uimage2DArray tile_image;
+// Blue noise in two channels, which starts each texel's sequence, see evaluate_shadow().
+layout(set = 0, binding = 14) uniform texture2D blue_noise_texture;
 
 // The scene shaders place the filter samples on a Vogel disk, sample i at the radius sqrt((i + 0.5) / count),
 // which they rotate per pixel. Over many frames, rotating it covers a few rings of the disk, not all of it,
@@ -218,22 +220,13 @@ uint sc_directional_penumbra_shadow_samples() {
 
 // The scene shaders offset interleaved gradient noise by the frame, so at each pixel the disk's rotation and
 // radius change in lockstep over frames, and the accumulated shadow converges to a value that depends on the
-// pixel's position: bands across large penumbras. Each pixel here walks the 2D R2 sequence from its own
-// random start instead, which covers every rotation and radius evenly over frames.
+// pixel's position: bands across large penumbras. Each texel here walks the 2D R2 sequence from a start in a
+// blue noise texture instead, which covers every rotation and radius evenly over frames. Shifting blue noise
+// keeps it blue, so each frame's noise is also blue: fine grain that the resolve's neighborhood averages
+// well, where white noise would be coarser. The starts can't come from interleaved gradient noise or another
+// regular pattern: what each texel converges to depends on its start, and regular starts line up into bands.
 float shadow_disk_angle;
 #define SHADOW_DISK_ANGLE(m_frame) shadow_disk_angle
-
-// PCG2D, from "Hash Functions for GPU Rendering" (Jarzynski and Olano, 2020).
-uvec2 pcg2d(uvec2 v) {
-	v = v * 1664525u + 1013904223u;
-	v.x += v.y * 1664525u;
-	v.y += v.x * 1664525u;
-	v ^= v >> 16u;
-	v.x += v.y * 1664525u;
-	v.y += v.x * 1664525u;
-	v ^= v >> 16u;
-	return v;
-}
 
 // The resolve follows moving casters with it.
 #define SHADOW_BLOCKER_DISTANCE_USED
@@ -278,9 +271,9 @@ vec2 evaluate_shadow(ivec2 p_texel) {
 	}
 
 	vec3 vertex = reconstruct_view_pos(pos, depth);
-	// The R2 sequence's step is the inverse of the plastic number's powers.
-	// Independent starts: correlated ones, such as from a dither pattern, bring the bands back.
-	vec2 start = vec2(pcg2d(uvec2(pos))) * (1.0 / 4294967296.0);
+	// Indexed by texel, not by screen pixel: tiers at lower resolutions would only read every second or fourth
+	// value, which isn't blue noise anymore. The R2 sequence's step is the inverse of the plastic number's powers.
+	vec2 start = texelFetch(sampler2D(blue_noise_texture, nearest_sampler), p_texel & 63, 0).rg;
 	vec2 noise = fract(start + float(params.frame) * vec2(0.7548776662, 0.5698402910));
 	shadow_disk_angle = noise.x * 2.0 * M_PI;
 	shadow_kernel_jitter = noise.y;

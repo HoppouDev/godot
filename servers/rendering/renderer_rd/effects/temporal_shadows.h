@@ -276,6 +276,8 @@ private:
 		RID pipeline;
 	};
 	LocalVector<MaskPipeline> mask_pipelines;
+	// The mask's per-pixel noise, see temporal_shadows_blue_noise.h.
+	RID blue_noise_texture;
 
 	// Compiles the shaders the first time they're needed, so projects that don't use temporal shadows don't pay for it.
 	void _ensure_shader();
