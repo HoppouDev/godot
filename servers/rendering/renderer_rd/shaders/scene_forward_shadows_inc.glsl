@@ -28,6 +28,12 @@ float quick_hash(vec2 pos) {
 	return fract(magic.z * fract(dot(pos, magic.xy)));
 }
 
+// The rotation of the filter disks, in radians. Offsetting this noise by the frame only covers a few of the
+// rotations and radii at each pixel, so the temporal shadows effect replaces it with its own noise.
+#ifndef SHADOW_DISK_ANGLE
+#define SHADOW_DISK_ANGLE(m_frame) (quick_hash(SHADOW_NOISE_POS + vec2((m_frame) * 5.588238)) * 2.0 * M_PI)
+#endif
+
 half sample_directional_pcf_shadow(texture2D shadow, vec2 shadow_pixel_size, vec4 coord, float taa_frame_count) {
 	vec2 pos = coord.xy;
 	float depth = coord.z;
@@ -39,7 +45,7 @@ half sample_directional_pcf_shadow(texture2D shadow, vec2 shadow_pixel_size, vec
 
 	mat2 disk_rotation;
 	{
-		float r = quick_hash(SHADOW_NOISE_POS + vec2(taa_frame_count * 5.588238)) * 2.0 * M_PI;
+		float r = SHADOW_DISK_ANGLE(taa_frame_count);
 		float sr = sin(r);
 		float cr = cos(r);
 		disk_rotation = mat2(vec2(cr, -sr), vec2(sr, cr));
@@ -66,7 +72,7 @@ half sample_pcf_shadow(texture2D shadow, vec2 shadow_pixel_size, vec3 coord, flo
 
 	mat2 disk_rotation;
 	{
-		float r = quick_hash(SHADOW_NOISE_POS + vec2(taa_frame_count * 5.588238)) * 2.0 * M_PI;
+		float r = SHADOW_DISK_ANGLE(taa_frame_count);
 		float sr = sin(r);
 		float cr = cos(r);
 		disk_rotation = mat2(vec2(cr, -sr), vec2(sr, cr));
@@ -92,7 +98,7 @@ half sample_omni_pcf_shadow(texture2D shadow, float blur_scale, vec2 coord, vec4
 
 	mat2 disk_rotation;
 	{
-		float r = quick_hash(SHADOW_NOISE_POS + vec2(taa_frame_count * 5.588238)) * 2.0 * M_PI;
+		float r = SHADOW_DISK_ANGLE(taa_frame_count);
 		float sr = sin(r);
 		float cr = cos(r);
 		disk_rotation = mat2(vec2(cr, -sr), vec2(sr, cr));
@@ -139,7 +145,7 @@ half sample_directional_soft_shadow(texture2D shadow, vec3 pssm_coord, vec2 tex_
 
 	mat2 disk_rotation;
 	{
-		float r = quick_hash(SHADOW_NOISE_POS + vec2(taa_frame_count * 5.588238)) * 2.0 * M_PI;
+		float r = SHADOW_DISK_ANGLE(taa_frame_count);
 		float sr = sin(r);
 		float cr = cos(r);
 		disk_rotation = mat2(vec2(cr, -sr), vec2(sr, cr));
@@ -219,7 +225,7 @@ half light_process_omni_shadow(uint idx, vec3 vertex, hvec3 normal, float taa_fr
 
 		mat2 disk_rotation;
 		{
-			float r = quick_hash(SHADOW_NOISE_POS + vec2(taa_frame_count * 5.588238)) * 2.0 * M_PI;
+			float r = SHADOW_DISK_ANGLE(taa_frame_count);
 			float sr = sin(r);
 			float cr = cos(r);
 			disk_rotation = mat2(vec2(cr, -sr), vec2(sr, cr));
@@ -364,7 +370,7 @@ half light_process_spot_shadow(uint idx, vec3 vertex, hvec3 normal, vec3 light_r
 
 		mat2 disk_rotation;
 		{
-			float r = quick_hash(SHADOW_NOISE_POS + vec2(taa_frame_count * 5.588238)) * 2.0 * M_PI;
+			float r = SHADOW_DISK_ANGLE(taa_frame_count);
 			float sr = sin(r);
 			float cr = cos(r);
 			disk_rotation = mat2(vec2(cr, -sr), vec2(sr, cr));
@@ -464,7 +470,7 @@ half light_process_area_shadow(uint idx, vec3 vertex, hvec3 normal, float taa_fr
 
 		mat2 disk_rotation;
 		{
-			float r = quick_hash(SHADOW_NOISE_POS + vec2(taa_frame_count * 5.588238)) * 2.0 * M_PI;
+			float r = SHADOW_DISK_ANGLE(taa_frame_count);
 			float sr = sin(r);
 			float cr = cos(r);
 			disk_rotation = mat2(vec2(cr, -sr), vec2(sr, cr));

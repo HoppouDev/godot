@@ -1939,7 +1939,7 @@ void RenderForwardClustered::_process_temporal_shadows(RenderDataRD *p_render_da
 	params.history_index = ts.history_index;
 	params.time_step = p_render_data->scene_data->time_step;
 	params.use_shadow_motion_vectors = rb->get_temporal_shadows().use_shadow_motion_vectors;
-	// Wrapped to keep the per-frame noise offset in quick_hash() small, where floats are precise.
+	// Wrapped to keep the per-frame noise offset small, where floats are precise.
 	params.frame = ts.frame % 64;
 	params.use_directional_soft_shadows = p_render_data->directional_light_soft_shadows;
 
