@@ -54,6 +54,10 @@ TEST_CASE("[TemporalShadowSettings] Defaults match a viewport without settings")
 	CHECK(settings->is_using_shadow_motion_vectors());
 	CHECK(settings->is_using_visible_surface_ranking());
 	CHECK(settings->get_slot_count() == 12);
+
+	CHECK_MESSAGE(int(settings->property_get_revert("tier_1/resolution")) == TemporalShadowSettings::RESOLUTION_HALF, "Reverting tier 1 restores the class default.");
+	CHECK(int(settings->property_get_revert("tier_1/slot_count")) == 8);
+	CHECK(int(settings->property_get_revert("tier_0/slot_count")) == 4);
 }
 
 TEST_CASE("[TemporalShadowSettings] Tiers as array properties") {

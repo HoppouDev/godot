@@ -4940,15 +4940,15 @@ void Viewport::_update_temporal_shadow_settings() {
 		tiers.push_back(settings->get_tier_sample_quality(i));
 		tiers.push_back(settings->is_tier_using_penumbra_moments(i));
 	}
-	if (settings->get_slot_count() > TemporalShadowSettings::MAX_SLOTS) {
-		WARN_PRINT(vformat("The tiers of temporal shadows have %d slots, but at most %d are used. The last tiers get fewer slots.", settings->get_slot_count(), TemporalShadowSettings::MAX_SLOTS));
-	}
 	tiers.push_back(settings->is_using_shadow_motion_vectors());
 	tiers.push_back(settings->is_using_visible_surface_ranking());
 	if (tiers == sent_temporal_shadow_tiers) {
 		return;
 	}
 	sent_temporal_shadow_tiers = tiers;
+	if (settings->get_slot_count() > TemporalShadowSettings::MAX_SLOTS) {
+		WARN_PRINT(vformat("The tiers of temporal shadows have %d slots, but at most %d are used. The last tiers get fewer slots.", settings->get_slot_count(), TemporalShadowSettings::MAX_SLOTS));
+	}
 
 	// Without tiers, setting each tier can't exceed the slots allowed in total.
 	RenderingServer *rs = RenderingServer::get_singleton();

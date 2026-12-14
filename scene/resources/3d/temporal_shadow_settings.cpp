@@ -170,6 +170,19 @@ int TemporalShadowSettings::get_slot_count() const {
 	return slot_count;
 }
 
+bool TemporalShadowSettings::_property_get_revert(const StringName &p_name, Variant &r_property) const {
+	if (!property_helper.property_get_revert(p_name, r_property)) {
+		return false;
+	}
+	// The second default tier, set in the constructor, differs from the defaults of new tiers.
+	if (p_name == SNAME("tier_1/resolution")) {
+		r_property = RESOLUTION_HALF;
+	} else if (p_name == SNAME("tier_1/slot_count")) {
+		r_property = 8;
+	}
+	return true;
+}
+
 TemporalShadowSettings::TemporalShadowSettings() {
 	property_helper.setup_for_instance(base_property_helper, this);
 
