@@ -633,7 +633,7 @@ float area_shadow_cell_weight(vec2 p_cell_center, vec3 p_local_vert, vec3 p_loca
 // seen from one cell, picked with p_noise (0 to 1) in proportion to the light the cell casts on the receiver without
 // shadows. Averaged over frames, it converges to the shadow weighted by the light of each part of the light, which
 // is the shadow that multiplies the unshadowed light exactly: see Heitz, Hill and McGuire, "Combining Analytic
-// Direct Illumination and Stochastic Shadows" (2018). Each cell's penumbra is that of a disk with the cell's area.
+// Direct Illumination and Stochastic Shadows" (2018). Each cell's penumbra is that of a disk the size of the cell.
 half light_process_area_shadow_sampled(uint idx, vec3 vertex, hvec3 normal, float taa_frame_count, float p_noise, out float r_blocker_distance) {
 	// The grid is a constant, so the loops below unroll and the weights stay in registers.
 	if (area_lights.data[idx].area_shadow_grid != AREA_SHADOW_GRID) {
@@ -647,7 +647,9 @@ half light_process_area_shadow_sampled(uint idx, vec3 vertex, hvec3 normal, floa
 	vec2 area_size = vec2(length(area_lights.data[idx].area_width), length(area_lights.data[idx].area_height));
 	vec2 cell_step = area_size / float(AREA_SHADOW_GRID);
 	vec2 first_center = (cell_step - area_size) * 0.5;
-	float cell_radius = sqrt(area_size.x * area_size.y / M_PI) / float(AREA_SHADOW_GRID);
+	// The radius of a disk with the cell's area, made 1.5 times larger: the disks of the cells then overlap enough
+	// to blend into one penumbra, instead of showing the steps between the cells.
+	float cell_radius = 1.5 * sqrt(area_size.x * area_size.y / M_PI) / float(AREA_SHADOW_GRID);
 
 	// The running sums of the weights.
 	float cumulative[AREA_SHADOW_GRID * AREA_SHADOW_GRID];
