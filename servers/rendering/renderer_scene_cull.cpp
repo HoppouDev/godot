@@ -2436,6 +2436,91 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 
 	bool animated_material_found = false;
 
+	// Culls the shadow casters of each face of a cubemap around the light, which the shadow pass renders in
+	// perspective and then copies into the light's paraboloids. Lights that only shine in front of them (-Z) skip
+	// the face behind them.
+	auto cull_shadow_cube = [&](real_t p_radius, bool p_front_only) {
+		real_t z_near = MIN(0.025f, p_radius);
+		Projection cm;
+		cm.set_perspective(90, 1, z_near, p_radius);
+
+		for (int i = 0; i < 6; i++) {
+			if (p_front_only && i == 4) {
+				continue; // The face behind the light.
+			}
+			RENDER_TIMESTAMP("Cull Light Shadow Cube, Side " + itos(i));
+			//using this one ensures that raster deferred will have it
+
+			static const Vector3 view_normals[6] = {
+				Vector3(+1, 0, 0),
+				Vector3(-1, 0, 0),
+				Vector3(0, -1, 0),
+				Vector3(0, +1, 0),
+				Vector3(0, 0, +1),
+				Vector3(0, 0, -1)
+			};
+			static const Vector3 view_up[6] = {
+				Vector3(0, -1, 0),
+				Vector3(0, -1, 0),
+				Vector3(0, 0, -1),
+				Vector3(0, 0, +1),
+				Vector3(0, -1, 0),
+				Vector3(0, -1, 0)
+			};
+
+			Transform3D xform = light_transform * Transform3D().looking_at(view_normals[i], view_up[i]);
+
+			Vector<Plane> planes = cm.get_projection_planes(xform);
+
+			instance_shadow_cull_result.clear();
+
+			Vector<Vector3> points = Geometry3D::compute_convex_mesh_points(&planes[0], planes.size());
+
+			struct CullConvex {
+				PagedArray<Instance *> *result;
+				_FORCE_INLINE_ bool operator()(void *p_data) {
+					Instance *p_instance = (Instance *)p_data;
+					result->push_back(p_instance);
+					return false;
+				}
+			};
+
+			CullConvex cull_convex;
+			cull_convex.result = &instance_shadow_cull_result;
+
+			p_scenario->indexers[Scenario::INDEXER_GEOMETRY].convex_query(planes.ptr(), planes.size(), points.ptr(), points.size(), cull_convex);
+
+			RendererSceneRender::RenderShadowData &shadow_data = render_shadow_data[max_shadows_used++];
+
+			if (!light->is_shadow_update_full()) {
+				light_culler->cull_regular_light(instance_shadow_cull_result);
+			}
+
+			for (int j = 0; j < (int)instance_shadow_cull_result.size(); j++) {
+				Instance *instance = instance_shadow_cull_result[j];
+				const bool is_inactive_particle = (instance->base_type == RSE::INSTANCE_PARTICLES) && RSG::particles_storage->particles_is_inactive(instance->base);
+				if (!instance->visible || !((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) || !static_cast<InstanceGeometryData *>(instance->base_data)->can_cast_shadows || !(p_visible_layers & instance->layer_mask & RSG::light_storage->light_get_shadow_caster_mask(p_instance->base)) || is_inactive_particle) {
+					continue;
+				} else {
+					if (static_cast<InstanceGeometryData *>(instance->base_data)->material_is_animated) {
+						animated_material_found = true;
+					}
+					if (instance->mesh_instance.is_valid()) {
+						RSG::mesh_storage->mesh_instance_check_for_update(instance->mesh_instance);
+					}
+				}
+
+				shadow_data.instances.push_back(static_cast<InstanceGeometryData *>(instance->base_data)->geometry_instance);
+			}
+
+			RSG::mesh_storage->update_mesh_instances();
+			RSG::light_storage->light_instance_set_shadow_transform(light->instance, cm, xform, p_radius, 0, i, 0);
+
+			shadow_data.light = light->instance;
+			shadow_data.pass = i;
+		}
+	};
+
 	switch (RSG::light_storage->light_get_type(p_instance->base)) {
 		case RSE::LIGHT_DIRECTIONAL: {
 		} break;
@@ -2516,86 +2601,7 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 					return true;
 				}
 
-				real_t radius = RSG::light_storage->light_get_param(p_instance->base, RSE::LIGHT_PARAM_RANGE);
-				real_t z_near = MIN(0.025f, radius);
-				Projection cm;
-				cm.set_perspective(90, 1, z_near, radius);
-
-				for (int i = 0; i < 6; i++) {
-					RENDER_TIMESTAMP("Cull OmniLight3D Shadow Cube, Side " + itos(i));
-					//using this one ensures that raster deferred will have it
-
-					static const Vector3 view_normals[6] = {
-						Vector3(+1, 0, 0),
-						Vector3(-1, 0, 0),
-						Vector3(0, -1, 0),
-						Vector3(0, +1, 0),
-						Vector3(0, 0, +1),
-						Vector3(0, 0, -1)
-					};
-					static const Vector3 view_up[6] = {
-						Vector3(0, -1, 0),
-						Vector3(0, -1, 0),
-						Vector3(0, 0, -1),
-						Vector3(0, 0, +1),
-						Vector3(0, -1, 0),
-						Vector3(0, -1, 0)
-					};
-
-					Transform3D xform = light_transform * Transform3D().looking_at(view_normals[i], view_up[i]);
-
-					Vector<Plane> planes = cm.get_projection_planes(xform);
-
-					instance_shadow_cull_result.clear();
-
-					Vector<Vector3> points = Geometry3D::compute_convex_mesh_points(&planes[0], planes.size());
-
-					struct CullConvex {
-						PagedArray<Instance *> *result;
-						_FORCE_INLINE_ bool operator()(void *p_data) {
-							Instance *p_instance = (Instance *)p_data;
-							result->push_back(p_instance);
-							return false;
-						}
-					};
-
-					CullConvex cull_convex;
-					cull_convex.result = &instance_shadow_cull_result;
-
-					p_scenario->indexers[Scenario::INDEXER_GEOMETRY].convex_query(planes.ptr(), planes.size(), points.ptr(), points.size(), cull_convex);
-
-					RendererSceneRender::RenderShadowData &shadow_data = render_shadow_data[max_shadows_used++];
-
-					if (!light->is_shadow_update_full()) {
-						light_culler->cull_regular_light(instance_shadow_cull_result);
-					}
-
-					for (int j = 0; j < (int)instance_shadow_cull_result.size(); j++) {
-						Instance *instance = instance_shadow_cull_result[j];
-						const bool is_inactive_particle = (instance->base_type == RSE::INSTANCE_PARTICLES) && RSG::particles_storage->particles_is_inactive(instance->base);
-						if (!instance->visible || !((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) || !static_cast<InstanceGeometryData *>(instance->base_data)->can_cast_shadows || !(p_visible_layers & instance->layer_mask & RSG::light_storage->light_get_shadow_caster_mask(p_instance->base)) || is_inactive_particle) {
-							continue;
-						} else {
-							if (static_cast<InstanceGeometryData *>(instance->base_data)->material_is_animated) {
-								animated_material_found = true;
-							}
-							if (instance->mesh_instance.is_valid()) {
-								RSG::mesh_storage->mesh_instance_check_for_update(instance->mesh_instance);
-							}
-						}
-
-						shadow_data.instances.push_back(static_cast<InstanceGeometryData *>(instance->base_data)->geometry_instance);
-					}
-
-					RSG::mesh_storage->update_mesh_instances();
-					RSG::light_storage->light_instance_set_shadow_transform(light->instance, cm, xform, radius, 0, i, 0);
-
-					shadow_data.light = light->instance;
-					shadow_data.pass = i;
-				}
-
-				//restore the regular DP matrix
-				//RSG::light_storage->light_instance_set_shadow_transform(light->instance, Projection(), light_transform, radius, 0, 0, 0);
+				cull_shadow_cube(RSG::light_storage->light_get_param(p_instance->base, RSE::LIGHT_PARAM_RANGE), false);
 			}
 
 		} break;
@@ -2664,6 +2670,18 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 
 		} break;
 		case RSE::LIGHT_AREA: {
+			if (RSG::light_storage->light_instances_can_render_shadow_cube()) {
+				// Projecting the vertices into the paraboloid misplaces large triangles near the light, where they
+				// cast the most visible shadows. Rendering the faces of a cubemap in perspective doesn't.
+				if (max_shadows_used + 5 > MAX_UPDATE_SHADOWS) {
+					return true;
+				}
+				// The shadow pass and the shaders measure depth up to the range from the edge of the light.
+				const real_t radius = RSG::light_storage->light_get_param(p_instance->base, RSE::LIGHT_PARAM_RANGE) + RSG::light_storage->light_area_get_size(p_instance->base).length() / 2.0;
+				cull_shadow_cube(radius, true);
+				break;
+			}
+
 			if (max_shadows_used + 1 > MAX_UPDATE_SHADOWS) {
 				return true;
 			}

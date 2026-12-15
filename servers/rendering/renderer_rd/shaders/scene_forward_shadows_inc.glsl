@@ -435,6 +435,16 @@ half light_process_spot_shadow(uint idx, vec3 vertex, hvec3 normal, vec3 light_r
 	return shadow;
 }
 
+// The depth of the receiver's plane in the direction p_dir from an area light, in its shadow map's encoding.
+// Filter samples compared with it don't count the receiver's own surface as a blocker, which a wide filter
+// would at grazing angles. The distance is kept within a factor of 2 of the receiver's, as the plane leaves
+// the surface away from the receiver.
+float area_shadow_receiver_depth(vec3 p_local_vert, vec3 p_local_normal, vec3 p_dir, float p_shadow_len, float p_inv_range) {
+	float facing = dot(p_dir, p_local_normal);
+	float t = facing < -0.01 ? dot(p_local_vert, p_local_normal) / facing : p_shadow_len;
+	return 1.0 - clamp(t, p_shadow_len * 0.5, p_shadow_len * 2.0) * p_inv_range;
+}
+
 // Returns the shadow of an area light, with its shadow opacity applied.
 half light_process_area_shadow(uint idx, vec3 vertex, hvec3 normal, float taa_frame_count, out float r_blocker_distance) {
 	half shadow = half(1.0);
@@ -492,6 +502,7 @@ half light_process_area_shadow(uint idx, vec3 vertex, hvec3 normal, float taa_fr
 			vec3 pos = local_vert + tangent * disk.x + bitangent * disk.y;
 
 			pos = normalize(pos);
+			float z_receiver = area_shadow_receiver_depth(local_vert, local_normal, pos, shadow_len, inv_center_range);
 
 			vec4 uv_rect = base_uv_rect;
 
@@ -502,7 +513,7 @@ half light_process_area_shadow(uint idx, vec3 vertex, hvec3 normal, float taa_fr
 			pos.xy = uv_rect.xy + pos.xy * uv_rect.zw;
 
 			float d = textureLod(sampler2D(shadow_atlas, SAMPLER_LINEAR_CLAMP), pos.xy, 0.0).r;
-			if (d > z_norm) {
+			if (d > z_receiver) {
 				blocker_average += d;
 #ifdef SHADOW_BLOCKER_DISTANCE_USED
 				blocker_nearest = max(blocker_nearest, d);
@@ -521,7 +532,7 @@ half light_process_area_shadow(uint idx, vec3 vertex, hvec3 normal, float taa_fr
 			tangent *= penumbra;
 			bitangent *= penumbra;
 
-			z_norm += inv_center_range * area_lights.data[idx].shadow_bias;
+			float depth_bias = inv_center_range * area_lights.data[idx].shadow_bias;
 
 			shadow = half(0.0);
 
@@ -531,6 +542,7 @@ half light_process_area_shadow(uint idx, vec3 vertex, hvec3 normal, float taa_fr
 				vec3 pos = local_vert + tangent * disk.x + bitangent * disk.y;
 
 				pos = normalize(pos);
+				float z_receiver = area_shadow_receiver_depth(local_vert, local_normal, pos, shadow_len, inv_center_range) + depth_bias;
 				pos = normalize(pos + normal_bias);
 
 				vec4 uv_rect = base_uv_rect;
@@ -540,7 +552,7 @@ half light_process_area_shadow(uint idx, vec3 vertex, hvec3 normal, float taa_fr
 
 				pos.xy = pos.xy * 0.5 + 0.5;
 				pos.xy = uv_rect.xy + pos.xy * uv_rect.zw;
-				shadow += half(textureProj(sampler2DShadow(shadow_atlas, shadow_sampler), vec4(pos.xy, z_norm, 1.0)));
+				shadow += half(textureProj(sampler2DShadow(shadow_atlas, shadow_sampler), vec4(pos.xy, z_receiver, 1.0)));
 			}
 
 			shadow /= half(sc_penumbra_shadow_samples());
