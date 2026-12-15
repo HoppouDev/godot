@@ -103,6 +103,14 @@ void RenderForwardClustered::RenderBufferDataForwardClustered::ensure_fsr3_upsca
 	}
 }
 
+bool RenderForwardClustered::RenderBufferDataForwardClustered::ensure_fsr4(RendererRD::FSR4Effect *p_effect) {
+	if (fsr4_context == nullptr) {
+		fsr4_context = p_effect->create_context(render_buffers->get_internal_size(), render_buffers->get_target_size());
+		return true;
+	}
+	return false;
+}
+
 #ifdef METAL_MFXTEMPORAL_ENABLED
 bool RenderForwardClustered::RenderBufferDataForwardClustered::ensure_mfx_temporal(RendererRD::MFXTemporalEffect *p_effect) {
 	if (mfx_temporal_context == nullptr) {
@@ -160,6 +168,12 @@ void RenderForwardClustered::RenderBufferDataForwardClustered::free_data() {
 	if (fsr3_upscaler_context) {
 		memdelete(fsr3_upscaler_context);
 		fsr3_upscaler_context = nullptr;
+	}
+
+	if (fsr4_context) {
+		// FSR 4 destroys the context once the frames that may still use it are done.
+		RenderForwardClustered::get_singleton()->fsr4_effect->free_context(fsr4_context);
+		fsr4_context = nullptr;
 	}
 
 #ifdef METAL_MFXTEMPORAL_ENABLED
@@ -340,6 +354,7 @@ bool RenderForwardClustered::free(RID p_rid) {
 
 void RenderForwardClustered::update() {
 	RendererSceneRenderRD::update();
+	fsr4_effect->process_pending_frees();
 	_update_global_pipeline_data_requirements_from_project();
 	_update_global_pipeline_data_requirements_from_light_storage();
 }
@@ -2437,16 +2452,33 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		SCALE_NONE,
 		SCALE_FSR2,
 		SCALE_FSR3,
+		SCALE_FSR4,
 		SCALE_MFX,
 	} scale_type = SCALE_NONE;
+	bool fsr4_reset = false;
 
 	switch (rb->get_scaling_3d_mode()) {
 		case RSE::VIEWPORT_SCALING_3D_MODE_FSR2:
 			scale_type = SCALE_FSR2;
 			break;
 		case RSE::VIEWPORT_SCALING_3D_MODE_FSR3:
-		case RSE::VIEWPORT_SCALING_3D_MODE_FSR4:
 			scale_type = SCALE_FSR3;
+			break;
+		case RSE::VIEWPORT_SCALING_3D_MODE_FSR4:
+			// FSR 3 is used when FSR 4 isn't available.
+			scale_type = SCALE_FSR3;
+			if (is_multiview) {
+				// FSR 4 can't select the layer of a view in the textures.
+				WARN_PRINT_ONCE("FSR 4 doesn't support multiple views, so FSR 3 is used instead.");
+			} else if (rb_data.is_valid() && fsr4_effect->is_available()) {
+				fsr4_reset = rb_data->ensure_fsr4(fsr4_effect);
+				if (rb_data->get_fsr4_context() != nullptr) {
+					scale_type = SCALE_FSR4;
+					if (motion_vectors_store == nullptr) {
+						motion_vectors_store = memnew(RendererRD::MotionVectorsStore);
+					}
+				}
+			}
 			break;
 		case RSE::VIEWPORT_SCALING_3D_MODE_METALFX_TEMPORAL:
 #ifdef METAL_MFXTEMPORAL_ENABLED
@@ -2948,7 +2980,9 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		RD::get_singleton()->draw_command_end_label();
 
 		if (using_motion_pass) {
-			if (scale_type == SCALE_MFX) {
+			// MetalFX and FSR 4 need the camera motion of every pixel, which the motion pass then overwrites for
+			// moving objects. FSR 2 and 3 compute the camera motion themselves where it's cleared to -1.
+			if (scale_type == SCALE_MFX || scale_type == SCALE_FSR4) {
 				motion_vectors_store->process(rb,
 						p_render_data->scene_data->cam_projection, p_render_data->scene_data->cam_transform,
 						p_render_data->scene_data->prev_cam_projection, p_render_data->scene_data->prev_cam_transform);
@@ -3315,6 +3349,37 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 				fsr3_upscaler_effect->upscale(params);
 			}
+
+			RD::get_singleton()->draw_command_end_label();
+		} else if (scale_type == SCALE_FSR4) {
+			RD::get_singleton()->draw_command_begin_label("FSR4 Upscaler");
+			RENDER_TIMESTAMP("FSR4 Upscaler");
+
+			// The reactive mask is the alpha of the color texture, which a view swizzles into every channel.
+			// FSR 4 reads the image without the view, so copy the mask to a texture of its own.
+			if (!rb->has_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_FSR4_REACTIVE)) {
+				rb->create_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_FSR4_REACTIVE, RD::DATA_FORMAT_R8G8B8A8_UNORM, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT);
+			}
+			RID reactive = rb->get_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_FSR4_REACTIVE);
+			copy_effects->copy_to_rect(rb->get_internal_texture_reactive(0), reactive, Rect2i(Point2i(), rb->get_internal_size()), false, false, false, true);
+
+			real_t fov = p_render_data->scene_data->cam_projection.get_fov();
+			real_t aspect = p_render_data->scene_data->cam_projection.get_aspect();
+			RendererRD::FSR4Effect::Parameters params;
+			params.context = rb_data->get_fsr4_context();
+			params.color = rb->get_internal_texture(0);
+			params.depth = rb->get_depth_texture(0);
+			params.velocity = rb->get_velocity_buffer(false, 0);
+			params.reactive = reactive;
+			params.output = rb->get_upscaled_texture(0);
+			params.jitter = p_render_data->scene_data->taa_jitter * Vector2(rb->get_internal_size()) * 0.5f;
+			params.z_near = p_render_data->scene_data->z_near;
+			params.z_far = p_render_data->scene_data->z_far;
+			params.fovy = p_render_data->scene_data->cam_projection.get_fovy(fov, 1.0 / aspect);
+			params.delta_time = float(time_step);
+			params.sharpness = CLAMP(1.0f - (rb->get_fsr_sharpness() / 2.0f), 0.0f, 1.0f);
+			params.reset = fsr4_reset;
+			fsr4_effect->upscale(params);
 
 			RD::get_singleton()->draw_command_end_label();
 		} else if (scale_type == SCALE_MFX) {
@@ -6190,6 +6255,7 @@ RenderForwardClustered::RenderForwardClustered() {
 	taa = memnew(RendererRD::TAA);
 	fsr2_effect = memnew(RendererRD::FSR2Effect);
 	fsr3_upscaler_effect = memnew(RendererRD::FSR3UpscalerEffect);
+	fsr4_effect = memnew(RendererRD::FSR4Effect);
 	ss_effects = memnew(RendererRD::SSEffects);
 	// Same directional light buffer layout as the scene shader.
 	temporal_shadows = memnew(RendererRD::TemporalShadows(MAX_DIRECTIONAL_LIGHTS));
@@ -6225,17 +6291,22 @@ RenderForwardClustered::~RenderForwardClustered() {
 		fsr3_upscaler_effect = nullptr;
 	}
 
+	if (fsr4_effect) {
+		memdelete(fsr4_effect);
+		fsr4_effect = nullptr;
+	}
+
 #ifdef METAL_MFXTEMPORAL_ENABLED
 	if (mfx_temporal_effect) {
 		memdelete(mfx_temporal_effect);
 		mfx_temporal_effect = nullptr;
 	}
+#endif
 
 	if (motion_vectors_store) {
 		memdelete(motion_vectors_store);
 		motion_vectors_store = nullptr;
 	}
-#endif
 
 	RD::get_singleton()->free_rid(shadow_sampler);
 	RSG::light_storage->directional_shadow_atlas_set_size(0);

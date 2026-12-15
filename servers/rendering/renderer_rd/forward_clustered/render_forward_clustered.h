@@ -35,6 +35,7 @@
 #include "servers/rendering/renderer_rd/cluster_builder_rd.h"
 #include "servers/rendering/renderer_rd/effects/ffx/fsr2.h"
 #include "servers/rendering/renderer_rd/effects/ffx/fsr3_upscaler.h"
+#include "servers/rendering/renderer_rd/effects/ffx/fsr4.h"
 #include "servers/rendering/renderer_rd/effects/motion_vectors_store.h"
 #include "servers/rendering/renderer_rd/effects/ss_effects.h"
 #include "servers/rendering/renderer_rd/effects/taa.h"
@@ -55,6 +56,7 @@
 #define RB_TEX_NORMAL_ROUGHNESS SNAME("normal_roughness")
 #define RB_TEX_NORMAL_ROUGHNESS_MSAA SNAME("normal_roughness_msaa")
 #define RB_TEX_VOXEL_GI SNAME("voxel_gi")
+#define RB_TEX_FSR4_REACTIVE SNAME("fsr4_reactive")
 #define RB_TEX_VOXEL_GI_MSAA SNAME("voxel_gi_msaa")
 
 namespace RendererSceneRenderImplementation {
@@ -99,6 +101,7 @@ public:
 		RenderSceneBuffersRD *render_buffers = nullptr;
 		RendererRD::FSR2Context *fsr2_context = nullptr;
 		RendererRD::FSR3UpscalerContext *fsr3_upscaler_context = nullptr;
+		RendererRD::FSR4Context *fsr4_context = nullptr;
 #ifdef METAL_MFXTEMPORAL_ENABLED
 		RendererRD::MFXTemporalContext *mfx_temporal_context = nullptr;
 #endif
@@ -175,6 +178,9 @@ public:
 		void ensure_fsr3_upscaler(RendererRD::FSR3UpscalerEffect *p_effect);
 		RendererRD::FSR2Context *get_fsr2_context() const { return fsr2_context; }
 		RendererRD::FSR3UpscalerContext *get_fsr3_upscaler_context() const { return fsr3_upscaler_context; }
+		// Returns whether the context was just created. If creating it fails, the context stays null.
+		bool ensure_fsr4(RendererRD::FSR4Effect *p_effect);
+		RendererRD::FSR4Context *get_fsr4_context() const { return fsr4_context; }
 
 #ifdef METAL_MFXTEMPORAL_ENABLED
 		bool ensure_mfx_temporal(RendererRD::MFXTemporalEffect *p_effect);
@@ -797,6 +803,7 @@ private:
 	RendererRD::TAA *taa = nullptr;
 	RendererRD::FSR2Effect *fsr2_effect = nullptr;
 	RendererRD::FSR3UpscalerEffect *fsr3_upscaler_effect = nullptr;
+	RendererRD::FSR4Effect *fsr4_effect = nullptr;
 	RendererRD::SSEffects *ss_effects = nullptr;
 	RendererRD::TemporalShadows *temporal_shadows = nullptr;
 
