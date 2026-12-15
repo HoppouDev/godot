@@ -1975,6 +1975,8 @@ void RenderingDeviceGraph::add_driver_callback(RDD::DriverCallback p_callback, v
 	command->type = RecordedCommand::TYPE_DRIVER_CALLBACK;
 	command->callback = p_callback;
 	command->userdata = p_userdata;
+	// The callback can record any kind of work, so the barriers around it must wait for all of it.
+	command->self_stages = RDD::PIPELINE_STAGE_ALL_COMMANDS_BIT;
 	_add_command_to_graph((ResourceTracker **)p_trackers.ptr(), (ResourceUsage *)p_usages.ptr(), p_trackers.size(), command_index, command);
 }
 
