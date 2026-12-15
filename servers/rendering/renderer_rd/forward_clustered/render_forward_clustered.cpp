@@ -1946,7 +1946,13 @@ void RenderForwardClustered::_process_temporal_shadows(RenderDataRD *p_render_da
 			const Vector3 prev_position = world_to_view.xform(prev_light_transform.origin);
 			slot.light_position = Vector4(position.x, position.y, position.z, 1.0);
 			slot.prev_light_position = Vector4(prev_position.x, prev_position.y, prev_position.z, 1.0);
-			slot.penumbra_light_size = light_storage->light_get_param(light_storage->light_instance_get_base_light(ts.slot_lights[s]), RSE::LIGHT_PARAM_SIZE);
+			const RID light = light_storage->light_instance_get_base_light(ts.slot_lights[s]);
+			if (light_type == RSE::LIGHT_AREA) {
+				// The accumulated shadow is sampled from points across the light, see AREA_LIGHT_SHADOW_GRID.
+				slot.penumbra_light_size = light_storage->light_area_get_size(light).length();
+			} else {
+				slot.penumbra_light_size = light_storage->light_get_param(light, RSE::LIGHT_PARAM_SIZE);
+			}
 		}
 
 		switch (light_type) {

@@ -449,6 +449,17 @@ vec4 area_shadow_cell_rect(uint p_idx, uint p_cell) {
 	return vec4(rect.xy + vec2(p_cell % grid, p_cell / grid) * cell_size, cell_size);
 }
 
+// The center of cell p_cell of the grid over the area light, in the light's space, see
+// RendererLightStorage::area_light_get_shadow_cell_offset().
+vec3 area_shadow_cell_offset(uint p_idx, uint p_cell) {
+	uint grid = area_lights.data[p_idx].area_shadow_grid;
+	if (grid <= 1) {
+		return vec3(0.0);
+	}
+	vec2 area_size = vec2(length(area_lights.data[p_idx].area_width), length(area_lights.data[p_idx].area_height));
+	return vec3(((vec2(p_cell % grid, p_cell / grid) + 0.5) / float(grid) - 0.5) * area_size, 0.0);
+}
+
 // The depth of the receiver's plane in the direction p_dir from an area light, in its shadow map's encoding.
 // Filter samples compared with it don't count the receiver's own surface as a blocker, which a wide filter
 // would at grazing angles. The distance is kept within a factor of 2 of the receiver's, as the plane leaves
@@ -459,17 +470,18 @@ float area_shadow_receiver_depth(vec3 p_local_vert, vec3 p_local_normal, vec3 p_
 	return 1.0 - clamp(t, p_shadow_len * 0.5, p_shadow_len * 2.0) * p_inv_range;
 }
 
-// Returns the shadow of an area light, with its shadow opacity applied.
-half light_process_area_shadow(uint idx, vec3 vertex, hvec3 normal, float taa_frame_count, out float r_blocker_distance) {
+// Returns the shadow of an area light as seen from cell p_cell of its shadow map, with its shadow opacity applied.
+// The soft shadow's penumbra is that of a light of size p_soft_size there.
+half area_shadow_process_cell(uint idx, vec3 vertex, hvec3 normal, float taa_frame_count, uint p_cell, float p_soft_size, out float r_blocker_distance) {
 	half shadow = half(1.0);
 	r_blocker_distance = 0.0;
 	// there is a shadowmap
 	vec2 texel_size = scene_data_block.data.shadow_atlas_pixel_size;
-	vec4 base_uv_rect = area_shadow_cell_rect(idx, (area_lights.data[idx].area_shadow_grid * area_lights.data[idx].area_shadow_grid) / 2);
+	vec4 base_uv_rect = area_shadow_cell_rect(idx, p_cell);
 	base_uv_rect.xy += texel_size;
 	base_uv_rect.zw -= texel_size * 2.0;
 
-	vec3 local_vert = (area_lights.data[idx].shadow_matrix * vec4(vertex, 1.0)).xyz;
+	vec3 local_vert = (area_lights.data[idx].shadow_matrix * vec4(vertex, 1.0)).xyz - area_shadow_cell_offset(idx, p_cell);
 
 	float shadow_len = length(local_vert); //need to remember shadow len from here
 	vec3 shadow_dir = normalize(local_vert);
@@ -479,7 +491,7 @@ half light_process_area_shadow(uint idx, vec3 vertex, hvec3 normal, float taa_fr
 
 	float inv_center_range = area_lights.data[idx].cone_attenuation;
 
-	if (sc_use_light_soft_shadows() && area_lights.data[idx].soft_shadow_size > 0.0) {
+	if (sc_use_light_soft_shadows() && p_soft_size > 0.0) {
 		//soft shadow
 
 		//find blocker
@@ -506,8 +518,8 @@ half light_process_area_shadow(uint idx, vec3 vertex, hvec3 normal, float taa_fr
 		vec3 bitangent = normalize(cross(tangent, basis_normal));
 		float z_norm = 1.0 - shadow_len * inv_center_range;
 
-		tangent *= area_lights.data[idx].soft_shadow_size * area_lights.data[idx].soft_shadow_scale;
-		bitangent *= area_lights.data[idx].soft_shadow_size * area_lights.data[idx].soft_shadow_scale;
+		tangent *= p_soft_size * area_lights.data[idx].soft_shadow_scale;
+		bitangent *= p_soft_size * area_lights.data[idx].soft_shadow_scale;
 
 		SPEC_CONSTANT_LOOP_ANNOTATION
 		for (uint i = 0; i < sc_penumbra_shadow_samples(); i++) {
@@ -596,6 +608,74 @@ half light_process_area_shadow(uint idx, vec3 vertex, hvec3 normal, float taa_fr
 	}
 	return shadow;
 }
+
+// Returns the shadow of an area light, with its shadow opacity applied.
+half light_process_area_shadow(uint idx, vec3 vertex, hvec3 normal, float taa_frame_count, out float r_blocker_distance) {
+	// The middle cell's map is rendered from the light's center.
+	uint grid = area_lights.data[idx].area_shadow_grid;
+	return area_shadow_process_cell(idx, vertex, normal, taa_frame_count, (grid * grid) / 2, area_lights.data[idx].soft_shadow_size, r_blocker_distance);
+}
+
+#ifdef AREA_SHADOW_SAMPLED_USED
+
+// The diffuse light that a cell centered on p_cell_center casts on a receiver at p_local_vert facing p_local_normal,
+// in the light's space, up to a constant: the cosines at both ends over the squared distance. The light shines
+// along -Z.
+float area_shadow_cell_weight(vec2 p_cell_center, vec3 p_local_vert, vec3 p_local_normal) {
+	vec3 to_receiver = p_local_vert - vec3(p_cell_center, 0.0);
+	float distance_squared = max(dot(to_receiver, to_receiver), 1e-6);
+	float cos_light = max(-to_receiver.z, 0.0);
+	float cos_receiver = max(-dot(to_receiver, p_local_normal), 0.0);
+	return cos_light * cos_receiver / (distance_squared * distance_squared);
+}
+
+// Returns the shadow of an area light whose shadow map holds the shadows from a grid of cells over the light, as
+// seen from one cell, picked with p_noise (0 to 1) in proportion to the light the cell casts on the receiver without
+// shadows. Averaged over frames, it converges to the shadow weighted by the light of each part of the light, which
+// is the shadow that multiplies the unshadowed light exactly: see Heitz, Hill and McGuire, "Combining Analytic
+// Direct Illumination and Stochastic Shadows" (2018). Each cell's penumbra is that of a disk with the cell's area.
+half light_process_area_shadow_sampled(uint idx, vec3 vertex, hvec3 normal, float taa_frame_count, float p_noise, out float r_blocker_distance) {
+	// The grid is a constant, so the loops below unroll and the weights stay in registers.
+	if (area_lights.data[idx].area_shadow_grid != AREA_SHADOW_GRID) {
+		return light_process_area_shadow(idx, vertex, normal, taa_frame_count, r_blocker_distance);
+	}
+
+	vec3 local_vert = (area_lights.data[idx].shadow_matrix * vec4(vertex, 1.0)).xyz;
+	vec3 local_normal = normalize(mat3(area_lights.data[idx].shadow_matrix) * vec3(normal));
+
+	// The cells' centers, row by row, like area_shadow_cell_offset().
+	vec2 area_size = vec2(length(area_lights.data[idx].area_width), length(area_lights.data[idx].area_height));
+	vec2 cell_step = area_size / float(AREA_SHADOW_GRID);
+	vec2 first_center = (cell_step - area_size) * 0.5;
+	float cell_radius = sqrt(area_size.x * area_size.y / M_PI) / float(AREA_SHADOW_GRID);
+
+	// The running sums of the weights.
+	float cumulative[AREA_SHADOW_GRID * AREA_SHADOW_GRID];
+	float total = 0.0;
+	for (uint cell = 0; cell < AREA_SHADOW_GRID * AREA_SHADOW_GRID; cell++) {
+		total += area_shadow_cell_weight(first_center + vec2(cell % AREA_SHADOW_GRID, cell / AREA_SHADOW_GRID) * cell_step, local_vert, local_normal);
+		cumulative[cell] = total;
+	}
+
+	// The cells differ most in the penumbra. Picking AREA_SHADOW_CELL_SAMPLES of them with evenly spaced values
+	// takes cells from different parts of the light in the same frame, which hides more of the difference.
+	half shadow = half(0.0);
+	r_blocker_distance = 0.0;
+	for (uint i = 0; i < AREA_SHADOW_CELL_SAMPLES; i++) {
+		// The picked cell is the first whose running sum passes the target.
+		float target = fract(p_noise + float(i) / float(AREA_SHADOW_CELL_SAMPLES)) * total;
+		uint picked = 0;
+		for (uint cell = 0; cell < AREA_SHADOW_GRID * AREA_SHADOW_GRID - 1; cell++) {
+			picked += cumulative[cell] <= target ? 1 : 0;
+		}
+		float blocker_distance;
+		shadow += area_shadow_process_cell(idx, vertex, normal, taa_frame_count, picked, cell_radius, blocker_distance);
+		r_blocker_distance = max(r_blocker_distance, blocker_distance);
+	}
+	return shadow / half(AREA_SHADOW_CELL_SAMPLES);
+}
+
+#endif // AREA_SHADOW_SAMPLED_USED
 
 #ifdef DIRECTIONAL_SHADOW_PROCESS_USED
 

@@ -232,6 +232,12 @@ float shadow_disk_angle;
 #define SHADOW_BLOCKER_DISTANCE_USED
 
 #define DIRECTIONAL_SHADOW_PROCESS_USED
+// Area lights with a grid of shadow maps sample a few cells per frame, see light_process_area_shadow_sampled().
+#define AREA_SHADOW_SAMPLED_USED
+// RendererLightStorage::AREA_LIGHT_SHADOW_GRID.
+#define AREA_SHADOW_GRID 3
+// How many cells each texel samples per frame.
+#define AREA_SHADOW_CELL_SAMPLES 2
 #include "../scene_forward_shadows_inc.glsl"
 
 // Directional shadows are biased along the interpolated vertex normal, which isn't stored,
@@ -277,6 +283,9 @@ vec2 evaluate_shadow(ivec2 p_texel) {
 	vec2 noise = fract(start + float(params.frame) * vec2(0.7548776662, 0.5698402910));
 	shadow_disk_angle = noise.x * 2.0 * M_PI;
 	shadow_kernel_jitter = noise.y;
+	// Picks the cell of an area light's shadow. Another texel of the blue noise doesn't correlate with the disk,
+	// and the golden ratio spreads each texel's picks evenly over frames.
+	float cell_noise = fract(texelFetch(sampler2D(blue_noise_texture, nearest_sampler), (p_texel + ivec2(32, 32)) & 63, 0).r + float(params.frame) * 0.6180339887);
 	float frame = float(params.frame);
 	float shadow = 1.0;
 	float blocker_distance = 0.0;
@@ -306,7 +315,7 @@ vec2 evaluate_shadow(ivec2 p_texel) {
 		} else {
 			// Pixels behind an area light aren't lit by it.
 			if (dot(area_lights.data[idx].direction, vertex - area_lights.data[idx].position) > 0.0) {
-				shadow = float(light_process_area_shadow(idx, vertex, normal, frame, blocker_distance));
+				shadow = float(light_process_area_shadow_sampled(idx, vertex, normal, frame, cell_noise, blocker_distance));
 			}
 		}
 	}
