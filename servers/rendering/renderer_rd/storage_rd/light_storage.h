@@ -79,6 +79,7 @@ private:
 		bool directional_blend_splits = false;
 		RSE::LightDirectionalSkyMode directional_sky_mode = RSE::LIGHT_DIRECTIONAL_SKY_MODE_LIGHT_AND_SKY;
 		Vector2 area_size = Vector2(1, 1);
+		Vector2 area_curvature; // How far the light's edges curve back from its center, see AreaLight3D.
 		bool area_normalize_energy = true;
 		RID area_texture;
 		bool area_texture_opaque = false;
@@ -176,6 +177,8 @@ private:
 		float volumetric_fog_energy;
 		uint32_t bake_mode;
 		float projector_rect[4];
+		float area_curvature[2]; // Area lights: how far the edges curve back from the center, see AreaLight3D.
+		float pad[2];
 	};
 
 	struct LightInstanceDepthSort {
@@ -540,6 +543,8 @@ public:
 	virtual RSE::LightOmniShadowMode light_omni_get_shadow_mode(RID p_light) override;
 	virtual void light_area_set_size(RID p_light, const Vector2 &p_size) override;
 	virtual Vector2 light_area_get_size(RID p_light) const override;
+	virtual void light_area_set_curvature(RID p_light, const Vector2 &p_curvature) override;
+	virtual Vector2 light_area_get_curvature(RID p_light) const override;
 	virtual void light_area_set_normalize_energy(RID p_light, bool p_enabled) override;
 	virtual bool light_area_get_normalize_energy(RID p_light) const override;
 	virtual void light_area_set_texture(RID p_light, RID p_texture) override;

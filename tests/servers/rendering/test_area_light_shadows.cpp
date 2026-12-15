@@ -38,15 +38,24 @@ namespace TestAreaLightShadows {
 
 TEST_CASE("[AreaLightShadows] The middle cell is the light's center") {
 	const Vector2 area_size(0.6, 0.3);
-	CHECK(RendererLightStorage::area_light_get_shadow_cell_offset(area_size, 1, 0).is_equal_approx(Vector3()));
-	CHECK(RendererLightStorage::area_light_get_shadow_cell_offset(area_size, 3, 4).is_equal_approx(Vector3()));
+	CHECK(RendererLightStorage::area_light_get_shadow_cell_offset(area_size, Vector2(), 1, 0).is_equal_approx(Vector3()));
+	CHECK(RendererLightStorage::area_light_get_shadow_cell_offset(area_size, Vector2(), 3, 4).is_equal_approx(Vector3()));
 }
 
 TEST_CASE("[AreaLightShadows] Cells cover the light row by row") {
 	const Vector2 area_size(0.6, 0.3);
-	CHECK(RendererLightStorage::area_light_get_shadow_cell_offset(area_size, 3, 0).is_equal_approx(Vector3(-0.2, -0.1, 0)));
-	CHECK(RendererLightStorage::area_light_get_shadow_cell_offset(area_size, 3, 2).is_equal_approx(Vector3(0.2, -0.1, 0)));
-	CHECK(RendererLightStorage::area_light_get_shadow_cell_offset(area_size, 3, 8).is_equal_approx(Vector3(0.2, 0.1, 0)));
+	CHECK(RendererLightStorage::area_light_get_shadow_cell_offset(area_size, Vector2(), 3, 0).is_equal_approx(Vector3(-0.2, -0.1, 0)));
+	CHECK(RendererLightStorage::area_light_get_shadow_cell_offset(area_size, Vector2(), 3, 2).is_equal_approx(Vector3(0.2, -0.1, 0)));
+	CHECK(RendererLightStorage::area_light_get_shadow_cell_offset(area_size, Vector2(), 3, 8).is_equal_approx(Vector3(0.2, 0.1, 0)));
+}
+
+TEST_CASE("[AreaLightShadows] Cells follow the curve of a curved light") {
+	const Vector2 area_size(0.6, 0.3);
+	const Vector2 curvature(0.02, 0.01);
+	// The center stays on the light's plane, the others lie behind it (+Z) by curvature * uv^2, with uv from -1 to 1.
+	CHECK(RendererLightStorage::area_light_get_shadow_cell_offset(area_size, curvature, 3, 4).is_equal_approx(Vector3()));
+	CHECK(RendererLightStorage::area_light_get_shadow_cell_offset(area_size, curvature, 3, 1).is_equal_approx(Vector3(0, -0.1, 0.01 * 4.0 / 9.0)));
+	CHECK(RendererLightStorage::area_light_get_shadow_cell_offset(area_size, curvature, 3, 8).is_equal_approx(Vector3(0.2, 0.1, 0.03 * 4.0 / 9.0)));
 }
 
 TEST_CASE("[AreaLightShadows] Cell rects are whole pixels within the light's rect") {

@@ -322,7 +322,8 @@ void ltc_evaluate(vec3 normal, vec3 eye_vec, mat3 M_inv, vec3 points[4], vec4 te
 	integral = I / (2.0 * M_PI);
 }
 
-void ltc_evaluate_specular(vec3 normal, vec3 eye_vec, float roughness, vec3 points[4], vec4 texture_rect, float max_mipmap, texture2D area_light_atlas, sampler texture_sampler, sampler lut_sampler, texture2D ltc_lut1, texture2D ltc_lut2, out float ltc_specular, out vec2 fresnel, out vec3 ltc_specular_tex_color) {
+// The inverse matrix of the specular LTC for this roughness and view angle, and its Fresnel terms.
+mat3 ltc_specular_matrix(vec3 normal, vec3 eye_vec, float roughness, sampler lut_sampler, texture2D ltc_lut1, texture2D ltc_lut2, out vec2 fresnel) {
 	float theta = acos_approx(dot(normal, eye_vec));
 	const float LTC_LUT_SIZE = float(64.0);
 	vec2 lut_pos = vec2(max(roughness, float(0.02)), theta / float(0.5 * M_PI));
@@ -335,9 +336,101 @@ void ltc_evaluate_specular(vec3 normal, vec3 eye_vec, float roughness, vec3 poin
 			vec3(0, 0, 1.0 / M_brdf_abcd.z),
 			vec3(-M_brdf_abcd.w * scale, M_brdf_abcd.x * scale, 0),
 			vec3(-M_brdf_e_mag_fres.x * scale, M_brdf_abcd.y * scale, 0));
-
-	ltc_evaluate(normal, eye_vec, M_inv, points, texture_rect, max_mipmap, area_light_atlas, texture_sampler, ltc_specular, ltc_specular_tex_color);
 	fresnel = vec2(M_brdf_e_mag_fres.yz);
+	return M_inv;
+}
+
+void ltc_evaluate_specular(vec3 normal, vec3 eye_vec, float roughness, vec3 points[4], vec4 texture_rect, float max_mipmap, texture2D area_light_atlas, sampler texture_sampler, sampler lut_sampler, texture2D ltc_lut1, texture2D ltc_lut2, out float ltc_specular, out vec2 fresnel, out vec3 ltc_specular_tex_color) {
+	mat3 M_inv = ltc_specular_matrix(normal, eye_vec, roughness, lut_sampler, ltc_lut1, ltc_lut2, fresnel);
+	ltc_evaluate(normal, eye_vec, M_inv, points, texture_rect, max_mipmap, area_light_atlas, texture_sampler, ltc_specular, ltc_specular_tex_color);
+}
+
+// Curved area lights, see AreaLight3D.area_curvature. As seen from a receiver, a surface that doesn't fold over
+// itself lights it like any other surface with the same outline: the LTC integral only depends on the outline. So
+// a curved light is integrated along its outline, with AREA_LIGHT_CURVE_STEPS segments per edge. The outline is
+// generated and clipped one point at a time: arrays of its points would take registers from every pixel.
+#define AREA_LIGHT_CURVE_STEPS 4
+
+// Adds the edge from r_last to p_point of a clipped outline to r_integral, and starts the outline at the first point.
+void ltc_outline_add_point(vec3 p_point, inout vec3 r_first, inout vec3 r_last, inout int r_count, inout float r_integral) {
+	if (r_count == 0) {
+		r_first = p_point;
+	} else {
+		r_integral += integrate_edge(normalize(r_last), normalize(p_point), r_last, p_point);
+	}
+	r_last = p_point;
+	r_count++;
+}
+
+// The LTC integral over the outline of an area light with corners p_corners, curved like a paraboloid: the point at
+// (u, v) of the light, from -1 to 1 along its sides, lies p_curvature.x * u^2 + p_curvature.y * v^2 behind the light's
+// center along p_back. All in the (T1, normal, T2) basis of the LTC, relative to the receiver. The outline is clipped
+// to the receiver's horizon as it's walked.
+float ltc_integrate_curved_outline(vec3 p_corners[4], vec3 p_back, vec2 p_curvature) {
+	const vec2 corner_uv[4] = vec2[](vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0));
+	vec3 first = vec3(0.0);
+	vec3 last = vec3(0.0);
+	int count = 0;
+	float integral = 0.0;
+	// The last point of the outline, which precedes the first.
+	vec3 previous = mix(p_corners[3], p_corners[0], float(AREA_LIGHT_CURVE_STEPS - 1) / float(AREA_LIGHT_CURVE_STEPS));
+	vec2 previous_uv = mix(corner_uv[3], corner_uv[0], float(AREA_LIGHT_CURVE_STEPS - 1) / float(AREA_LIGHT_CURVE_STEPS));
+	previous += p_back * dot(p_curvature, previous_uv * previous_uv);
+	for (int edge = 0; edge < 4; edge++) {
+		int next = (edge + 1) % 4;
+		for (int step = 0; step < AREA_LIGHT_CURVE_STEPS; step++) {
+			float t = float(step) / float(AREA_LIGHT_CURVE_STEPS);
+			vec2 uv = mix(corner_uv[edge], corner_uv[next], t);
+			vec3 current = mix(p_corners[edge], p_corners[next], t) + p_back * dot(p_curvature, uv * uv);
+			if ((previous.y > 0.0) != (current.y > 0.0)) {
+				ltc_outline_add_point(previous + (current - previous) * (previous.y / (previous.y - current.y)), first, last, count, integral);
+			}
+			if (current.y > 0.0) {
+				ltc_outline_add_point(current, first, last, count, integral);
+			}
+			previous = current;
+		}
+	}
+	if (count < 3) {
+		return 0.0;
+	}
+	integral += integrate_edge(normalize(last), normalize(first), last, first);
+	return abs(integral) / (2.0 * M_PI);
+}
+
+// Like ltc_evaluate(), for a light with corners p_points that is flat, or with p_curved, curved by p_curvature
+// behind its center along p_back, see ltc_integrate_curved_outline().
+void ltc_evaluate_outline(vec3 normal, vec3 eye_vec, mat3 M_inv, vec3 p_points[4], bool p_curved, vec3 p_back, vec2 p_curvature, vec4 texture_rect, float max_mipmap, texture2D area_light_atlas, sampler texture_sampler, out float integral, out vec3 tex_color) {
+	if (!p_curved) {
+		ltc_evaluate(normal, eye_vec, M_inv, p_points, texture_rect, max_mipmap, area_light_atlas, texture_sampler, integral, tex_color);
+		return;
+	}
+	tex_color = vec3(1.0);
+	vec3 z = -normalize(eye_vec - normal * dot(eye_vec, normal));
+	vec3 x = cross(normal, z);
+	M_inv = M_inv * transpose(mat3(x, normal, z));
+
+	vec3 L[4];
+	L[0] = M_inv * p_points[0];
+	L[1] = M_inv * p_points[1];
+	L[2] = M_inv * p_points[2];
+	L[3] = M_inv * p_points[3];
+	vec3 back = M_inv * p_back;
+	integral = ltc_integrate_curved_outline(L, back, p_curvature);
+	if (integral > 0.0 && texture_rect != vec4(0.0)) {
+		// The picture is looked up on the plane of the corners, which the curve stays close to.
+		vec3 corner_offset = back * (p_curvature.x + p_curvature.y);
+		L[0] += corner_offset;
+		L[1] += corner_offset;
+		L[2] += corner_offset;
+		L[3] += corner_offset;
+		tex_color = fetch_ltc_filtered_texture_with_form_factor(texture_rect, L, max_mipmap, area_light_atlas, texture_sampler);
+	}
+}
+
+void ltc_evaluate_specular_outline(vec3 normal, vec3 eye_vec, float roughness, vec3 p_points[4], bool p_curved, vec3 p_back, vec2 p_curvature, vec4 texture_rect, float max_mipmap, texture2D area_light_atlas, sampler texture_sampler, sampler lut_sampler, texture2D ltc_lut1, texture2D ltc_lut2, out float ltc_specular, out vec2 fresnel, out vec3 ltc_specular_tex_color) {
+	mat3 M_inv = ltc_specular_matrix(normal, eye_vec, roughness, lut_sampler, ltc_lut1, ltc_lut2, fresnel);
+	ltc_evaluate_outline(normal, eye_vec, M_inv, p_points, p_curved, p_back, p_curvature, texture_rect, max_mipmap, area_light_atlas, texture_sampler, ltc_specular, ltc_specular_tex_color);
 }
 
 void ltc_evaluate_diff(vec3 normal, vec3 points[4], vec4 texture_rect, float max_mipmap, texture2D area_light_atlas, sampler texture_sampler, out float integral, out vec3 tex_color) {

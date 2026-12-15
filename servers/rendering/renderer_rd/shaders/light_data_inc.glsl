@@ -34,6 +34,8 @@ struct LightData { //this structure needs to be as packed as possible
 	float volumetric_fog_energy;
 	uint bake_mode;
 	vec4 projector_rect; //projector rect in srgb decal atlas
+	vec2 area_curvature; // Area lights: how far the edges curve back from the center, see AreaLight3D.
+	vec2 pad;
 };
 
 #define REFLECTION_AMBIENT_DISABLED 0

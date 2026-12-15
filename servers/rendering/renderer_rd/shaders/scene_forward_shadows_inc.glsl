@@ -457,7 +457,8 @@ vec3 area_shadow_cell_offset(uint p_idx, uint p_cell) {
 		return vec3(0.0);
 	}
 	vec2 area_size = vec2(length(area_lights.data[p_idx].area_width), length(area_lights.data[p_idx].area_height));
-	return vec3(((vec2(p_cell % grid, p_cell / grid) + 0.5) / float(grid) - 0.5) * area_size, 0.0);
+	vec2 uv = (vec2(p_cell % grid, p_cell / grid) + 0.5) / float(grid) * 2.0 - 1.0;
+	return vec3(uv * 0.5 * area_size, dot(area_lights.data[p_idx].area_curvature, uv * uv));
 }
 
 // The depth of the receiver's plane in the direction p_dir from an area light, in its shadow map's encoding.
@@ -621,8 +622,8 @@ half light_process_area_shadow(uint idx, vec3 vertex, hvec3 normal, float taa_fr
 // The diffuse light that a cell centered on p_cell_center casts on a receiver at p_local_vert facing p_local_normal,
 // in the light's space, up to a constant: the cosines at both ends over the squared distance. The light shines
 // along -Z.
-float area_shadow_cell_weight(vec2 p_cell_center, vec3 p_local_vert, vec3 p_local_normal) {
-	vec3 to_receiver = p_local_vert - vec3(p_cell_center, 0.0);
+float area_shadow_cell_weight(vec3 p_cell_center, vec3 p_local_vert, vec3 p_local_normal) {
+	vec3 to_receiver = p_local_vert - p_cell_center;
 	float distance_squared = max(dot(to_receiver, to_receiver), 1e-6);
 	float cos_light = max(-to_receiver.z, 0.0);
 	float cos_receiver = max(-dot(to_receiver, p_local_normal), 0.0);
@@ -643,10 +644,9 @@ half light_process_area_shadow_sampled(uint idx, vec3 vertex, hvec3 normal, floa
 	vec3 local_vert = (area_lights.data[idx].shadow_matrix * vec4(vertex, 1.0)).xyz;
 	vec3 local_normal = normalize(mat3(area_lights.data[idx].shadow_matrix) * vec3(normal));
 
-	// The cells' centers, row by row, like area_shadow_cell_offset().
+	// The cells' centers are computed like area_shadow_cell_offset(), from values read once.
 	vec2 area_size = vec2(length(area_lights.data[idx].area_width), length(area_lights.data[idx].area_height));
-	vec2 cell_step = area_size / float(AREA_SHADOW_GRID);
-	vec2 first_center = (cell_step - area_size) * 0.5;
+	vec2 curvature = area_lights.data[idx].area_curvature;
 	// The radius of a disk with the cell's area, made 1.5 times larger: the disks of the cells then overlap enough
 	// to blend into one penumbra, instead of showing the steps between the cells.
 	float cell_radius = 1.5 * sqrt(area_size.x * area_size.y / M_PI) / float(AREA_SHADOW_GRID);
@@ -655,7 +655,8 @@ half light_process_area_shadow_sampled(uint idx, vec3 vertex, hvec3 normal, floa
 	float cumulative[AREA_SHADOW_GRID * AREA_SHADOW_GRID];
 	float total = 0.0;
 	for (uint cell = 0; cell < AREA_SHADOW_GRID * AREA_SHADOW_GRID; cell++) {
-		total += area_shadow_cell_weight(first_center + vec2(cell % AREA_SHADOW_GRID, cell / AREA_SHADOW_GRID) * cell_step, local_vert, local_normal);
+		vec2 uv = (vec2(cell % AREA_SHADOW_GRID, cell / AREA_SHADOW_GRID) + 0.5) / float(AREA_SHADOW_GRID) * 2.0 - 1.0;
+		total += area_shadow_cell_weight(vec3(uv * 0.5 * area_size, dot(curvature, uv * uv)), local_vert, local_normal);
 		cumulative[cell] = total;
 	}
 

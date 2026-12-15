@@ -100,6 +100,8 @@ public:
 
 	virtual void light_area_set_size(RID p_light, const Vector2 &p_size) override {}
 	virtual Vector2 light_area_get_size(RID p_light) const override { return Vector2(); }
+	virtual void light_area_set_curvature(RID p_light, const Vector2 &p_curvature) override {}
+	virtual Vector2 light_area_get_curvature(RID p_light) const override { return Vector2(); }
 	virtual void light_area_set_normalize_energy(RID p_light, bool p_enabled) override {}
 	virtual bool light_area_get_normalize_energy(RID p_light) const override { return true; }
 	virtual void light_area_set_texture(RID p_light, RID p_texture) override {}

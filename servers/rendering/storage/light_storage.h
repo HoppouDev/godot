@@ -47,10 +47,14 @@ public:
 	static constexpr uint32_t AREA_LIGHT_SHADOW_GRID = 3;
 
 	// The center of cell p_cell of a p_grid by p_grid grid over an area light of size p_area_size, in the light's
-	// space. Cells are numbered row by row, along the light's x axis first.
-	static Vector3 area_light_get_shadow_cell_offset(const Vector2 &p_area_size, uint32_t p_grid, uint32_t p_cell) {
+	// space. Cells are numbered row by row, along the light's x axis first. On a curved light, see
+	// AreaLight3D::set_area_curvature(), the center lies on the curve, behind the light's plane (+Z).
+	static Vector3 area_light_get_shadow_cell_offset(const Vector2 &p_area_size, const Vector2 &p_curvature, uint32_t p_grid, uint32_t p_cell) {
 		const Vector2 cell_size = p_area_size / float(p_grid);
-		return Vector3((float(p_cell % p_grid) + 0.5f) * cell_size.x - p_area_size.x * 0.5f, (float(p_cell / p_grid) + 0.5f) * cell_size.y - p_area_size.y * 0.5f, 0.0f);
+		const Vector2 offset((float(p_cell % p_grid) + 0.5f) * cell_size.x - p_area_size.x * 0.5f, (float(p_cell / p_grid) + 0.5f) * cell_size.y - p_area_size.y * 0.5f);
+		// The position along each side, from -1 to 1.
+		const Vector2 uv(p_area_size.x > 0.0f ? offset.x * 2.0f / p_area_size.x : 0.0f, p_area_size.y > 0.0f ? offset.y * 2.0f / p_area_size.y : 0.0f);
+		return Vector3(offset.x, offset.y, p_curvature.dot(uv * uv));
 	}
 
 	// The part of the light's shadow map rect p_rect where cell p_cell of a p_grid by p_grid grid renders its shadow,
@@ -132,6 +136,8 @@ public:
 
 	virtual void light_area_set_size(RID p_light, const Vector2 &p_size) = 0;
 	virtual Vector2 light_area_get_size(RID p_light) const = 0;
+	virtual void light_area_set_curvature(RID p_light, const Vector2 &p_curvature) = 0;
+	virtual Vector2 light_area_get_curvature(RID p_light) const = 0;
 	virtual void light_area_set_normalize_energy(RID p_light, bool p_enabled) = 0;
 	virtual bool light_area_get_normalize_energy(RID p_light) const = 0;
 	virtual void light_area_set_texture(RID p_light, RID p_texture) = 0;

@@ -456,6 +456,21 @@ Vector2 LightStorage::light_area_get_size(RID p_light) const {
 	return light->area_size;
 }
 
+void LightStorage::light_area_set_curvature(RID p_light, const Vector2 &p_curvature) {
+	Light *light = light_owner.get_or_null(p_light);
+	ERR_FAIL_NULL(light);
+	light->area_curvature = p_curvature;
+	// The shadow is rendered from points on the curved surface.
+	light->version++;
+	light->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_LIGHT);
+}
+
+Vector2 LightStorage::light_area_get_curvature(RID p_light) const {
+	const Light *light = light_owner.get_or_null(p_light);
+	ERR_FAIL_NULL_V(light, Vector2());
+	return light->area_curvature;
+}
+
 void LightStorage::light_area_set_normalize_energy(RID p_light, bool p_enabled) {
 	Light *light = light_owner.get_or_null(p_light);
 	light->area_normalize_energy = p_enabled;
@@ -1094,6 +1109,10 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 		Transform3D light_transform = light_instance->transform;
 		light_data.temporal_shadow_slot = 0xFFFFFFFF;
 		light_data.area_shadow_grid = 1;
+		light_data.area_curvature[0] = 0.0;
+		light_data.area_curvature[1] = 0.0;
+		light_data.pad[0] = 0.0;
+		light_data.pad[1] = 0.0;
 
 		float sign = light->negative ? -1 : 1;
 		Color linear_col = light->color.srgb_to_linear();
@@ -1185,6 +1204,8 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 			light_data.area_height[1] = area_vec_b.y;
 			light_data.area_height[2] = area_vec_b.z;
 			light_data.inv_spot_attenuation = 1.0 / (radius + area_size.length() / 2.0); // center range
+			light_data.area_curvature[0] = light->area_curvature.x;
+			light_data.area_curvature[1] = light->area_curvature.y;
 
 			if (light->area_normalize_energy) {
 				// normalization to make larger lights output same amount of light as smaller lights with same energy

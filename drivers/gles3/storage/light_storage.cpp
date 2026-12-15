@@ -354,6 +354,21 @@ Vector2 LightStorage::light_area_get_size(RID p_light) const {
 	return light->area_size;
 }
 
+void LightStorage::light_area_set_curvature(RID p_light, const Vector2 &p_curvature) {
+	Light *light = light_owner.get_or_null(p_light);
+	ERR_FAIL_NULL(light);
+	light->area_curvature = p_curvature;
+	// The shadow is rendered from points on the curved surface.
+	light->version++;
+	light->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_LIGHT);
+}
+
+Vector2 LightStorage::light_area_get_curvature(RID p_light) const {
+	const Light *light = light_owner.get_or_null(p_light);
+	ERR_FAIL_NULL_V(light, Vector2());
+	return light->area_curvature;
+}
+
 void LightStorage::light_area_set_normalize_energy(RID p_light, bool p_enabled) {
 	Light *light = light_owner.get_or_null(p_light);
 	light->area_normalize_energy = p_enabled;

@@ -21,6 +21,11 @@
 			[b]Note:[/b] Setting attenuation to [code]2.0[/code] or higher may result in distant objects receiving minimal light, even when within range. For example, with a range of [code]4096[/code], an object at [code]100[/code] units is attenuated by a factor of [code]0.0001[/code]. With a default brightness of [code]1[/code], the light would not be visible at that distance.
 			[b]Note:[/b] Using negative values or values higher than [code]10.0[/code] may lead to unexpected results.
 		</member>
+		<member name="area_curvature" type="Vector2" setter="set_area_curvature" getter="get_area_curvature" default="Vector2(0, 0)">
+			How far the light's surface curves back from its center, in meters, along its width ([code]x[/code]) and its height ([code]y[/code]), like the glass of a CRT screen. The surface is a paraboloid: the point at ([code]u[/code], [code]v[/code]) of the light, from [code]-1.0[/code] to [code]1.0[/code] along each side, lies [code]x * u * u + y * v * v[/code] behind the light's center, which stays in place. Negative values curve the edges forward instead. The light, its reflections and its shadows follow the curve.
+			A CRT screen with a radius of curvature [code]r[/code] curves back by about [code]w * w / (8.0 * r)[/code] across a width [code]w[/code], for example [code]0.017[/code] for a [code]0.37[/code] m wide screen and a radius of [code]1.0[/code] m.
+			[b]Note:[/b] Curved lighting has a performance cost on the surfaces the light reaches. It's only supported in the Forward+ and Mobile rendering methods. The Compatibility rendering method, global illumination and baked lightmaps light the surface as flat.
+		</member>
 		<member name="area_normalize_energy" type="bool" setter="set_area_normalize_energy" getter="is_area_normalizing_energy" default="true">
 			Defines whether the energy is normalized (divided) by the surface area of the light. If set to [code]true[/code], changing the size does not affect the total energy output, and does not dramatically alter the brightness of the scene.
 		</member>

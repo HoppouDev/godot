@@ -3649,7 +3649,7 @@ void RenderForwardClustered::_render_shadow_pass(RID p_light, RID p_shadow_atlas
 				if (grid > 1) {
 					atlas_rect = RendererLightStorage::area_light_get_shadow_cell_rect(atlas_rect, grid, cell);
 					Transform3D cell_transform = light_storage->light_instance_get_base_transform(p_light).orthonormalized();
-					cell_transform = cell_transform * Transform3D(Basis(), RendererLightStorage::area_light_get_shadow_cell_offset(area_size, grid, cell));
+					cell_transform = cell_transform * Transform3D(Basis(), RendererLightStorage::area_light_get_shadow_cell_offset(area_size, light_storage->light_area_get_curvature(base), grid, cell));
 					light_projection = RendererLightStorage::get_shadow_cube_face_projection(zfar);
 					light_transform = RendererLightStorage::get_shadow_cube_face_transform(cell_transform, face);
 				} else {

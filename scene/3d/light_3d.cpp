@@ -765,6 +765,15 @@ Vector2 AreaLight3D::get_area_size() const {
 	return area_size;
 }
 
+void AreaLight3D::set_area_curvature(const Vector2 &p_curvature) {
+	area_curvature = p_curvature;
+	RS::get_singleton()->light_area_set_curvature(light, area_curvature);
+}
+
+Vector2 AreaLight3D::get_area_curvature() const {
+	return area_curvature;
+}
+
 void AreaLight3D::set_area_normalize_energy(bool p_enabled) {
 	area_normalize_energy = p_enabled;
 	RS::get_singleton()->light_area_set_normalize_energy(light, p_enabled);
@@ -800,6 +809,9 @@ void AreaLight3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_area_size", "area_size"), &AreaLight3D::set_area_size);
 	ClassDB::bind_method(D_METHOD("get_area_size"), &AreaLight3D::get_area_size);
 
+	ClassDB::bind_method(D_METHOD("set_area_curvature", "curvature"), &AreaLight3D::set_area_curvature);
+	ClassDB::bind_method(D_METHOD("get_area_curvature"), &AreaLight3D::get_area_curvature);
+
 	ClassDB::bind_method(D_METHOD("set_area_normalize_energy", "enable"), &AreaLight3D::set_area_normalize_energy);
 	ClassDB::bind_method(D_METHOD("is_area_normalizing_energy"), &AreaLight3D::is_area_normalizing_energy);
 
@@ -811,6 +823,7 @@ void AreaLight3D::_bind_methods() {
 	ADD_PROPERTYI(PropertyInfo(Variant::FLOAT, "area_attenuation", PROPERTY_HINT_RANGE, "-10,10,0.001,or_greater,or_less"), "set_param", "get_param", PARAM_ATTENUATION);
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "area_normalize_energy"), "set_area_normalize_energy", "is_area_normalizing_energy");
 	ADD_PROPERTY(PropertyInfo(Variant::VECTOR2, "area_size", PROPERTY_HINT_LINK, "suffix:m"), "set_area_size", "get_area_size");
+	ADD_PROPERTY(PropertyInfo(Variant::VECTOR2, "area_curvature", PROPERTY_HINT_NONE, "suffix:m"), "set_area_curvature", "get_area_curvature");
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "area_texture", PROPERTY_HINT_RESOURCE_TYPE, "Texture2D,-AnimatedTexture,-AtlasTexture,-CameraTexture,-CanvasTexture,-MeshTexture"), "set_area_texture", "get_area_texture");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "area_texture_opaque"), "set_area_texture_opaque", "is_area_texture_opaque");
 }

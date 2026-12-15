@@ -249,6 +249,7 @@ class AreaLight3D : public Light3D {
 
 private:
 	Vector2 area_size;
+	Vector2 area_curvature;
 	Ref<Texture2D> area_texture;
 	bool area_normalize_energy = true;
 	bool area_texture_opaque = false;
@@ -261,6 +262,9 @@ protected:
 public:
 	void set_area_size(const Vector2 &p_size);
 	Vector2 get_area_size() const;
+
+	void set_area_curvature(const Vector2 &p_curvature);
+	Vector2 get_area_curvature() const;
 
 	void set_area_texture(const Ref<Texture2D> &p_texture);
 	Ref<Texture2D> get_area_texture() const;

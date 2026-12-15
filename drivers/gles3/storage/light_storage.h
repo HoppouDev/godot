@@ -67,6 +67,7 @@ struct Light {
 	bool directional_blend_splits = false;
 	RSE::LightDirectionalSkyMode directional_sky_mode = RSE::LIGHT_DIRECTIONAL_SKY_MODE_LIGHT_AND_SKY;
 	Vector2 area_size = Vector2(1, 1);
+	Vector2 area_curvature; // Stored for the API; the Compatibility renderer lights area lights as flat.
 	bool area_normalize_energy = true;
 	RID area_texture;
 	uint64_t version = 0;
@@ -350,6 +351,8 @@ public:
 
 	virtual void light_area_set_size(RID p_light, const Vector2 &p_size) override;
 	virtual Vector2 light_area_get_size(RID p_light) const override;
+	virtual void light_area_set_curvature(RID p_light, const Vector2 &p_curvature) override;
+	virtual Vector2 light_area_get_curvature(RID p_light) const override;
 
 	virtual void light_area_set_normalize_energy(RID p_light, bool p_enabled) override;
 	virtual bool light_area_get_normalize_energy(RID p_light) const override;

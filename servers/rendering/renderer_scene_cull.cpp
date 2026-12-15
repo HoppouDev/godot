@@ -2666,7 +2666,7 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 				// The shadow pass and the shaders measure depth up to the range from the edge of the light.
 				const real_t radius = RSG::light_storage->light_get_param(p_instance->base, RSE::LIGHT_PARAM_RANGE) + area_size.length() / 2.0;
 				for (uint32_t cell = 0; cell < grid * grid; cell++) {
-					const Vector3 offset = RendererLightStorage::area_light_get_shadow_cell_offset(area_size, grid, cell);
+					const Vector3 offset = RendererLightStorage::area_light_get_shadow_cell_offset(area_size, RSG::light_storage->light_area_get_curvature(p_instance->base), grid, cell);
 					cull_shadow_cube(light_transform * Transform3D(Basis(), offset), radius, true, cell * 6);
 				}
 				break;

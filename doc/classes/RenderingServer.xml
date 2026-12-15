@@ -2217,6 +2217,14 @@
 				Returns [code]true[/code] if our code is currently executing on the rendering thread.
 			</description>
 		</method>
+		<method name="light_area_set_curvature">
+			<return type="void" />
+			<param index="0" name="light" type="RID" />
+			<param index="1" name="curvature" type="Vector2" />
+			<description>
+				Sets how far this area light's surface curves back from its center, in meters, along its width and height. Equivalent to [member AreaLight3D.area_curvature].
+			</description>
+		</method>
 		<method name="light_area_set_normalize_energy">
 			<return type="void" />
 			<param index="0" name="light" type="RID" />
