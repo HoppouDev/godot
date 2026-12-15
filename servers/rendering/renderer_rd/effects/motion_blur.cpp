@@ -250,7 +250,11 @@ void RendererRD::MotionBlur::motion_blur_compute(Ref<RenderSceneBuffersRD> p_ren
 		motion_blur.preprocess_push_constant.activation_threshold = activation_threshold;
 		motion_blur.preprocess_push_constant.activation_smoothing = activation_smoothing;
 		motion_blur.preprocess_push_constant.motion_blur_intensity = RSG::camera_attributes->camera_attributes_get_motion_blur_intensity(p_camera_attributes);
-		motion_blur.preprocess_push_constant.support_fsr2 = (p_render_buffers->get_scaling_3d_mode() == RSE::ViewportScaling3DMode::VIEWPORT_SCALING_3D_MODE_FSR2) ? 1.0 : 0.0;
+		// With FSR 2 and 3, the motion vectors of what only moves with the camera are -1, see the shader. FSR 4.1 uses
+		// FSR 3 when it isn't available; otherwise, its vectors are never exactly -1.
+		const RSE::ViewportScaling3DMode scaling_3d_mode = p_render_buffers->get_scaling_3d_mode();
+		const bool restore_static_velocity = scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR2 || scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR3 || scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR4;
+		motion_blur.preprocess_push_constant.restore_static_velocity = restore_static_velocity ? 1.0 : 0.0;
 		motion_blur.preprocess_push_constant.framerate_normalization_factor = framerate_normalization_factor;
 
 		motion_blur.blur_push_constant.sample_count = sample_count;

@@ -73,7 +73,7 @@ layout(push_constant, std430) uniform Params {
 	float activation_threshold;
 
 	float activation_smoothing;
-	float support_fsr2;
+	float restore_static_velocity;
 	float motion_blur_intensity;
 	float framerate_normalization_factor;
 }
@@ -160,9 +160,9 @@ void main() {
 	// Get a velocity sample
 	vec2 sampled_velocity = texelFetch(vector_sampler, uvi, 0).xy;
 
-	// FSR2 alters the velocity buffer in a very specific way:
+	// FSR 2 and 3 alter the velocity buffer in a very specific way:
 	// 1. Static geometry has its velocity replaced with a vec2(-1).
-	if (params.support_fsr2 > 0.5) {
+	if (params.restore_static_velocity > 0.5) {
 		if (sampled_velocity == vec2(-1)) {
 			sampled_velocity = camera_uv_change.xy;
 		}

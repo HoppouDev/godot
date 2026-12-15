@@ -68,7 +68,7 @@ private:
 		float activation_threshold;
 
 		float activation_smoothing;
-		float support_fsr2;
+		float restore_static_velocity;
 		float motion_blur_intensity;
 		float framerate_normalization_factor;
 	};
