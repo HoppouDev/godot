@@ -253,9 +253,9 @@ FSR3UpscalerEffect::FSR3UpscalerEffect() {
 	{
 		Vector<String> accumulate_modes_with_fp16;
 		accumulate_modes_with_fp16.push_back("\n");
-		accumulate_modes_with_fp16.push_back("\n#define FFX_FSR2_OPTION_APPLY_SHARPENING 1\n");
+		accumulate_modes_with_fp16.push_back("\n#define FFX_FSR3UPSCALER_OPTION_APPLY_SHARPENING 1\n");
 		accumulate_modes_with_fp16.push_back("\n#define FFX_HALF 1\n");
-		accumulate_modes_with_fp16.push_back("\n#define FFX_HALF 1\n#define FFX_FSR2_OPTION_APPLY_SHARPENING 1\n");
+		accumulate_modes_with_fp16.push_back("\n#define FFX_HALF 1\n#define FFX_FSR3UPSCALER_OPTION_APPLY_SHARPENING 1\n");
 
 		// Workaround: Disable FP16 path for the accumulate pass on NVIDIA due to reduced occupancy and high VRAM throughput.
 		const bool fp16_path_supported = RD::get_singleton()->get_device_vendor_name() != "NVIDIA";
@@ -505,7 +505,8 @@ void FSR3UpscalerEffect::upscale(const Parameters &p_params) {
 	dispatch_desc.upscaleSize.height = p_params.target_size.height;
 	dispatch_desc.enableSharpening = (p_params.sharpness > 1e-6f);
 	dispatch_desc.sharpness = p_params.sharpness;
-	dispatch_desc.frameTimeDelta = p_params.delta_time;
+	// FSR3 expects milliseconds, and Godot gives the frame time in seconds.
+	dispatch_desc.frameTimeDelta = p_params.delta_time * 1000.0f;
 	dispatch_desc.preExposure = 1.0f;
 	dispatch_desc.cameraNear = p_params.z_near;
 	dispatch_desc.cameraFar = p_params.z_far;
