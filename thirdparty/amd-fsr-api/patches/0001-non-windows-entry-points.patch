@@ -1,0 +1,18 @@
+diff --git a/thirdparty/amd-fsr-api/api/include/ffx_api.h b/thirdparty/amd-fsr-api/api/include/ffx_api.h
+--- a/thirdparty/amd-fsr-api/api/include/ffx_api.h
++++ b/thirdparty/amd-fsr-api/api/include/ffx_api.h
+@@ -26,7 +26,14 @@
+ extern "C" {
+ #endif  // #if defined(__cplusplus)
+ 
++// GODOT BEGINS
++// __declspec only exists on Windows compilers. Godot doesn't link the entry points: it loads them at run time.
++#ifdef _WIN32
+ #define FFX_API_ENTRY __declspec(dllexport)
++#else
++#define FFX_API_ENTRY
++#endif
++// GODOT ENDS
+ 
+ #include <stdint.h>
+ 

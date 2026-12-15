@@ -38,6 +38,26 @@ Patches:
 - `0002-mingw-build-fixes.patch` (wcscpy_s() and swprintf_s() for MinGW, without leaking a macro into Godot's code)
 
 
+## amd-fsr-api
+
+- Upstream: https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK
+- Version: 2.4.0 (7539ae8b6568ad29ed78a753404351daf3b5cca7, 2026)
+- License: MIT
+
+Files extracted from upstream source:
+
+- `ffx_api.h`, `ffx_api_types.h` and `vk/ffx_api_vk.h` from `Kits/FidelityFX/api/include`, into `api/include`
+- `ffx_upscale.h` from `Kits/FidelityFX/upscalers/include`, into `upscalers/include`
+- `LICENSE.txt`, from the license notice of these files
+
+Only the API headers are included. FSR 4 itself is distributed by AMD as signed binaries, which Godot loads at run time
+when they are present; see the FSR 4.1 scaling mode in the `Viewport` class reference.
+
+Patches:
+
+- `0001-non-windows-entry-points.patch` (Godot-specific; `__declspec` is only defined by Windows compilers)
+
+
 ## angle
 
 - Upstream: https://chromium.googlesource.com/angle/angle/
