@@ -109,6 +109,24 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 		bool validation = false;
 	};
 
+public:
+	// Features Godot doesn't use itself, but enables when supported for libraries that record their own commands
+	// into Godot's command buffers, such as the AMD FSR runtime. See `RenderingDevice::driver_callback_add()`.
+	struct ExternalLibraryCapabilities {
+		bool shader_integer_dot_product = false;
+		bool subgroup_size_control = false;
+		bool compute_full_subgroups = false;
+		bool compute_derivative_group_quads = false;
+		bool compute_derivative_group_linear = false;
+		bool cooperative_matrix = false;
+		bool shader_float8 = false;
+		bool shader_float8_cooperative_matrix = false;
+		bool variable_pointers = false;
+		bool variable_pointers_storage_buffer = false;
+		bool synchronization_2 = false;
+	};
+
+private:
 	struct DeviceFunctions {
 		PFN_vkCreateSwapchainKHR CreateSwapchainKHR = nullptr;
 		PFN_vkDestroySwapchainKHR DestroySwapchainKHR = nullptr;
@@ -168,6 +186,7 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 	bool pipeline_cache_control_support = false;
 	bool device_fault_support = false;
 	bool framebuffer_depth_resolve = false;
+	ExternalLibraryCapabilities external_library_capabilities;
 #if defined(VK_TRACK_DEVICE_MEMORY)
 	bool device_memory_report_support = false;
 #endif
@@ -810,6 +829,10 @@ public:
 	virtual bool is_composite_alpha_supported(CommandQueueID p_queue) const override final;
 
 	virtual DriverWorkarounds get_driver_workarounds() const override final;
+
+	// For libraries that record their own commands from a driver callback, see `RenderingDevice::driver_callback_add()`.
+	VkCommandBuffer command_buffer_get_native_handle(CommandBufferID p_cmd_buffer) const;
+	const ExternalLibraryCapabilities &get_external_library_capabilities() const { return external_library_capabilities; }
 
 private:
 	/*********************/

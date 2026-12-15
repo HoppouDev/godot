@@ -599,6 +599,13 @@ Error RenderingDeviceDriverVulkan::_initialize_device_extensions() {
 	_register_requested_device_extension(VK_KHR_RAY_QUERY_EXTENSION_NAME, false);
 	_register_requested_device_extension(VK_KHR_SPIRV_1_4_EXTENSION_NAME, false);
 
+	// Godot doesn't use these extensions, but libraries that record their own commands into its command buffers
+	// can, such as the AMD FSR runtime. See ExternalLibraryCapabilities.
+	_register_requested_device_extension(VK_KHR_SHADER_INTEGER_DOT_PRODUCT_EXTENSION_NAME, false);
+	_register_requested_device_extension(VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME, false);
+	_register_requested_device_extension(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME, false);
+	_register_requested_device_extension(VK_EXT_SHADER_FLOAT8_EXTENSION_NAME, false);
+
 	// We don't actually use this extension, but some runtime components on some platforms
 	// can and will fill the validation layers with useless info otherwise if not enabled.
 	_register_requested_device_extension(VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME, false);
@@ -937,6 +944,12 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 		VkPhysicalDeviceSynchronization2FeaturesKHR sync_2_features = {};
 		VkPhysicalDeviceRayTracingValidationFeaturesNV raytracing_validation_features = {};
 		VkPhysicalDeviceRayQueryFeaturesKHR ray_query_features = {};
+		VkPhysicalDeviceShaderIntegerDotProductFeaturesKHR integer_dot_product_features = {};
+		VkPhysicalDeviceSubgroupSizeControlFeaturesEXT subgroup_size_control_features = {};
+		VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR compute_derivatives_features = {};
+		VkPhysicalDeviceCooperativeMatrixFeaturesKHR cooperative_matrix_features = {};
+		VkPhysicalDeviceShaderFloat8FeaturesEXT float8_features = {};
+		VkPhysicalDeviceVariablePointersFeatures variable_pointers_features = {};
 
 		const bool use_1_2_features = physical_device_properties.apiVersion >= VK_API_VERSION_1_2;
 		if (use_1_2_features) {
@@ -1033,6 +1046,44 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 			next_features = &ray_query_features;
 		}
 
+		if (enabled_device_extension_names.has(VK_KHR_SHADER_INTEGER_DOT_PRODUCT_EXTENSION_NAME)) {
+			integer_dot_product_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_FEATURES_KHR;
+			integer_dot_product_features.pNext = next_features;
+			next_features = &integer_dot_product_features;
+		}
+
+		if (enabled_device_extension_names.has(VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME)) {
+			subgroup_size_control_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES_EXT;
+			subgroup_size_control_features.pNext = next_features;
+			next_features = &subgroup_size_control_features;
+		}
+
+		if (enabled_device_extension_names.has(VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME)) {
+			compute_derivatives_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_KHR;
+			compute_derivatives_features.pNext = next_features;
+			next_features = &compute_derivatives_features;
+		}
+
+		if (enabled_device_extension_names.has(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME)) {
+			cooperative_matrix_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR;
+			cooperative_matrix_features.pNext = next_features;
+			next_features = &cooperative_matrix_features;
+		}
+
+		if (enabled_device_extension_names.has(VK_EXT_SHADER_FLOAT8_EXTENSION_NAME)) {
+			float8_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT8_FEATURES_EXT;
+			float8_features.pNext = next_features;
+			next_features = &float8_features;
+		}
+
+		// Variable pointers are core since Vulkan 1.1, and only enabled with the Vulkan 1.1 features struct, see _initialize_device().
+		const bool use_variable_pointers = physical_device_properties.apiVersion >= VK_API_VERSION_1_2;
+		if (use_variable_pointers) {
+			variable_pointers_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VARIABLE_POINTERS_FEATURES;
+			variable_pointers_features.pNext = next_features;
+			next_features = &variable_pointers_features;
+		}
+
 		VkPhysicalDeviceFeatures2 device_features_2 = {};
 		device_features_2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
 		device_features_2.pNext = next_features;
@@ -1124,6 +1175,32 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 
 		if (enabled_device_extension_names.has(VK_KHR_RAY_QUERY_EXTENSION_NAME)) {
 			ray_query_support = ray_query_features.rayQuery;
+		}
+
+		if (enabled_device_extension_names.has(VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME)) {
+			external_library_capabilities.synchronization_2 = sync_2_features.synchronization2;
+		}
+		if (enabled_device_extension_names.has(VK_KHR_SHADER_INTEGER_DOT_PRODUCT_EXTENSION_NAME)) {
+			external_library_capabilities.shader_integer_dot_product = integer_dot_product_features.shaderIntegerDotProduct;
+		}
+		if (enabled_device_extension_names.has(VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME)) {
+			external_library_capabilities.subgroup_size_control = subgroup_size_control_features.subgroupSizeControl;
+			external_library_capabilities.compute_full_subgroups = subgroup_size_control_features.computeFullSubgroups;
+		}
+		if (enabled_device_extension_names.has(VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME)) {
+			external_library_capabilities.compute_derivative_group_quads = compute_derivatives_features.computeDerivativeGroupQuads;
+			external_library_capabilities.compute_derivative_group_linear = compute_derivatives_features.computeDerivativeGroupLinear;
+		}
+		if (enabled_device_extension_names.has(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME)) {
+			external_library_capabilities.cooperative_matrix = cooperative_matrix_features.cooperativeMatrix;
+		}
+		if (enabled_device_extension_names.has(VK_EXT_SHADER_FLOAT8_EXTENSION_NAME)) {
+			external_library_capabilities.shader_float8 = float8_features.shaderFloat8;
+			external_library_capabilities.shader_float8_cooperative_matrix = float8_features.shaderFloat8CooperativeMatrix;
+		}
+		if (use_variable_pointers) {
+			external_library_capabilities.variable_pointers = variable_pointers_features.variablePointers;
+			external_library_capabilities.variable_pointers_storage_buffer = variable_pointers_features.variablePointersStorageBuffer;
 		}
 	}
 
@@ -1480,6 +1557,61 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
 		create_info_next = &ray_query_features;
 	}
 
+	// Features for libraries that record their own commands, see ExternalLibraryCapabilities.
+	const ExternalLibraryCapabilities &external = external_library_capabilities;
+
+	VkPhysicalDeviceSynchronization2FeaturesKHR sync_2_features = {};
+	if (external.synchronization_2) {
+		sync_2_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR;
+		sync_2_features.pNext = create_info_next;
+		sync_2_features.synchronization2 = VK_TRUE;
+		create_info_next = &sync_2_features;
+	}
+
+	VkPhysicalDeviceShaderIntegerDotProductFeaturesKHR integer_dot_product_features = {};
+	if (external.shader_integer_dot_product) {
+		integer_dot_product_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_FEATURES_KHR;
+		integer_dot_product_features.pNext = create_info_next;
+		integer_dot_product_features.shaderIntegerDotProduct = VK_TRUE;
+		create_info_next = &integer_dot_product_features;
+	}
+
+	VkPhysicalDeviceSubgroupSizeControlFeaturesEXT subgroup_size_control_features = {};
+	if (external.subgroup_size_control || external.compute_full_subgroups) {
+		subgroup_size_control_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES_EXT;
+		subgroup_size_control_features.pNext = create_info_next;
+		subgroup_size_control_features.subgroupSizeControl = external.subgroup_size_control;
+		subgroup_size_control_features.computeFullSubgroups = external.compute_full_subgroups;
+		create_info_next = &subgroup_size_control_features;
+	}
+
+	VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR compute_derivatives_features = {};
+	if (external.compute_derivative_group_quads || external.compute_derivative_group_linear) {
+		compute_derivatives_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_KHR;
+		compute_derivatives_features.pNext = create_info_next;
+		compute_derivatives_features.computeDerivativeGroupQuads = external.compute_derivative_group_quads;
+		compute_derivatives_features.computeDerivativeGroupLinear = external.compute_derivative_group_linear;
+		create_info_next = &compute_derivatives_features;
+	}
+
+	VkPhysicalDeviceCooperativeMatrixFeaturesKHR cooperative_matrix_features = {};
+	if (external.cooperative_matrix) {
+		cooperative_matrix_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR;
+		cooperative_matrix_features.pNext = create_info_next;
+		cooperative_matrix_features.cooperativeMatrix = VK_TRUE;
+		create_info_next = &cooperative_matrix_features;
+	}
+
+	VkPhysicalDeviceShaderFloat8FeaturesEXT float8_features = {};
+	if (external.shader_float8 || external.shader_float8_cooperative_matrix) {
+		float8_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT8_FEATURES_EXT;
+		float8_features.pNext = create_info_next;
+		float8_features.shaderFloat8 = external.shader_float8;
+		// Cooperative matrix types of 8-bit floats need the cooperative matrix feature.
+		float8_features.shaderFloat8CooperativeMatrix = external.shader_float8_cooperative_matrix && external.cooperative_matrix;
+		create_info_next = &float8_features;
+	}
+
 	VkPhysicalDeviceVulkan11Features vulkan_1_1_features = {};
 	VkPhysicalDevice16BitStorageFeaturesKHR storage_features = {};
 	VkPhysicalDeviceMultiviewFeatures multiview_features = {};
@@ -1495,8 +1627,8 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
 		vulkan_1_1_features.multiview = multiview_capabilities.is_supported;
 		vulkan_1_1_features.multiviewGeometryShader = multiview_capabilities.geometry_shader_is_supported;
 		vulkan_1_1_features.multiviewTessellationShader = multiview_capabilities.tessellation_shader_is_supported;
-		vulkan_1_1_features.variablePointersStorageBuffer = 0;
-		vulkan_1_1_features.variablePointers = 0;
+		vulkan_1_1_features.variablePointersStorageBuffer = external.variable_pointers_storage_buffer;
+		vulkan_1_1_features.variablePointers = external.variable_pointers && external.variable_pointers_storage_buffer;
 		vulkan_1_1_features.protectedMemory = 0;
 		vulkan_1_1_features.samplerYcbcrConversion = 0;
 		vulkan_1_1_features.shaderDrawParameters = 0;
@@ -3582,6 +3714,12 @@ void RenderingDeviceDriverVulkan::command_buffer_execute_secondary(CommandBuffer
 	}
 
 	vkCmdExecuteCommands(command_buffer->vk_command_buffer, p_secondary_cmd_buffers.size(), secondary_command_buffers.ptr());
+}
+
+VkCommandBuffer RenderingDeviceDriverVulkan::command_buffer_get_native_handle(CommandBufferID p_cmd_buffer) const {
+	ERR_FAIL_COND_V(!p_cmd_buffer, VK_NULL_HANDLE);
+	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)(p_cmd_buffer.id);
+	return command_buffer->vk_command_buffer;
 }
 
 /********************/
