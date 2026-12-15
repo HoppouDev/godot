@@ -2436,13 +2436,12 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 
 	bool animated_material_found = false;
 
-	// Culls the shadow casters of each face of a cubemap around the light, which the shadow pass renders in
+	// Culls the shadow casters of each face of a cubemap centered on p_transform, which the shadow pass renders in
 	// perspective and then copies into the light's paraboloids. Lights that only shine in front of them (-Z) skip
-	// the face behind them.
-	auto cull_shadow_cube = [&](real_t p_radius, bool p_front_only) {
-		real_t z_near = MIN(0.025f, p_radius);
-		Projection cm;
-		cm.set_perspective(90, 1, z_near, p_radius);
+	// the face behind them. The faces are passes p_first_pass to p_first_pass + 5. The light instance only keeps
+	// the transforms of passes 0 to 5; the shadow pass computes the others like this.
+	auto cull_shadow_cube = [&](const Transform3D &p_transform, real_t p_radius, bool p_front_only, int p_first_pass) {
+		Projection cm = RendererLightStorage::get_shadow_cube_face_projection(p_radius);
 
 		for (int i = 0; i < 6; i++) {
 			if (p_front_only && i == 4) {
@@ -2451,24 +2450,7 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 			RENDER_TIMESTAMP("Cull Light Shadow Cube, Side " + itos(i));
 			//using this one ensures that raster deferred will have it
 
-			static const Vector3 view_normals[6] = {
-				Vector3(+1, 0, 0),
-				Vector3(-1, 0, 0),
-				Vector3(0, -1, 0),
-				Vector3(0, +1, 0),
-				Vector3(0, 0, +1),
-				Vector3(0, 0, -1)
-			};
-			static const Vector3 view_up[6] = {
-				Vector3(0, -1, 0),
-				Vector3(0, -1, 0),
-				Vector3(0, 0, -1),
-				Vector3(0, 0, +1),
-				Vector3(0, -1, 0),
-				Vector3(0, -1, 0)
-			};
-
-			Transform3D xform = light_transform * Transform3D().looking_at(view_normals[i], view_up[i]);
+			Transform3D xform = RendererLightStorage::get_shadow_cube_face_transform(p_transform, i);
 
 			Vector<Plane> planes = cm.get_projection_planes(xform);
 
@@ -2514,10 +2496,12 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 			}
 
 			RSG::mesh_storage->update_mesh_instances();
-			RSG::light_storage->light_instance_set_shadow_transform(light->instance, cm, xform, p_radius, 0, i, 0);
+			if (p_first_pass == 0) {
+				RSG::light_storage->light_instance_set_shadow_transform(light->instance, cm, xform, p_radius, 0, i, 0);
+			}
 
 			shadow_data.light = light->instance;
-			shadow_data.pass = i;
+			shadow_data.pass = p_first_pass + i;
 		}
 	};
 
@@ -2601,7 +2585,7 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 					return true;
 				}
 
-				cull_shadow_cube(RSG::light_storage->light_get_param(p_instance->base, RSE::LIGHT_PARAM_RANGE), false);
+				cull_shadow_cube(light_transform, RSG::light_storage->light_get_param(p_instance->base, RSE::LIGHT_PARAM_RANGE), false, 0);
 			}
 
 		} break;
@@ -2673,12 +2657,18 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 			if (RSG::light_storage->light_instances_can_render_shadow_cube()) {
 				// Projecting the vertices into the paraboloid misplaces large triangles near the light, where they
 				// cast the most visible shadows. Rendering the faces of a cubemap in perspective doesn't.
-				if (max_shadows_used + 5 > MAX_UPDATE_SHADOWS) {
+				// A light whose shadow is accumulated over frames renders it from a grid of points over its area.
+				const uint32_t grid = light->area_shadow_grid;
+				if (max_shadows_used + 5 * grid * grid > MAX_UPDATE_SHADOWS) {
 					return true;
 				}
+				const Vector2 area_size = RSG::light_storage->light_area_get_size(p_instance->base);
 				// The shadow pass and the shaders measure depth up to the range from the edge of the light.
-				const real_t radius = RSG::light_storage->light_get_param(p_instance->base, RSE::LIGHT_PARAM_RANGE) + RSG::light_storage->light_area_get_size(p_instance->base).length() / 2.0;
-				cull_shadow_cube(radius, true);
+				const real_t radius = RSG::light_storage->light_get_param(p_instance->base, RSE::LIGHT_PARAM_RANGE) + area_size.length() / 2.0;
+				for (uint32_t cell = 0; cell < grid * grid; cell++) {
+					const Vector3 offset = RendererLightStorage::area_light_get_shadow_cell_offset(area_size, grid, cell);
+					cull_shadow_cube(light_transform * Transform3D(Basis(), offset), radius, true, cell * 6);
+				}
 				break;
 			}
 
@@ -3676,6 +3666,15 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 			// We can detect whether multiple cameras are hitting this light, whether or not the shadow is dirty,
 			// so that we can turn off tighter caster culling.
 			light->detect_light_intersects_multiple_cameras(Engine::get_singleton()->get_frames_drawn());
+
+			if (RSG::light_storage->light_get_type(ins->base) == RSE::LIGHT_AREA) {
+				// The layout of the shadow map changes with the grid.
+				const uint32_t grid = RSG::light_storage->light_instances_can_render_shadow_cube() ? RSG::light_storage->light_instance_get_area_shadow_grid(light->instance) : 1;
+				if (grid != light->area_shadow_grid) {
+					light->area_shadow_grid = grid;
+					light->make_shadow_dirty();
+				}
+			}
 
 			if (light->is_shadow_dirty()) {
 				// Dirty shadows have no need to be drawn if

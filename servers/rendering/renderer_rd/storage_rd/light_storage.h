@@ -123,6 +123,13 @@ private:
 		uint64_t last_scene_shadow_pass = 0;
 		uint64_t last_pass = 0;
 		uint32_t cull_mask = 0;
+
+		// The grid of points the area light's shadow is rendered from, see AREA_LIGHT_SHADOW_GRID. The viewports
+		// that accumulate its shadow request a grid every frame; without requests, it goes back to 1.
+		uint32_t area_shadow_grid_requested = 1;
+		uint64_t area_shadow_grid_request_frame = 0;
+		// The grid the light's shadow map was last rendered with, which the shaders read.
+		uint32_t area_shadow_grid_rendered = 1;
 		uint32_t light_directional_index = 0;
 
 		Rect2 directional_rect;
@@ -157,7 +164,7 @@ private:
 		float shadow_opacity;
 
 		uint32_t temporal_shadow_slot; // The slot's code (see RenderDataRD), or 0xFFFFFFFF if the shadow isn't accumulated.
-		float pad;
+		uint32_t area_shadow_grid; // Area lights: the grid of points the shadow map was rendered from, 1 for the center.
 		float atlas_rect[4]; // in omni, used for atlas uv, in spot, used for projector uv
 		float shadow_matrix[16];
 		float shadow_bias;
@@ -641,6 +648,10 @@ public:
 	virtual void light_instance_set_aabb(RID p_light_instance, const AABB &p_aabb) override;
 	virtual void light_instance_set_shadow_transform(RID p_light_instance, const Projection &p_projection, const Transform3D &p_transform, float p_far, float p_split, int p_pass, float p_shadow_texel_size, float p_bias_scale = 1.0, float p_range_begin = 0, const Vector2 &p_uv_scale = Vector2()) override;
 	virtual void light_instance_mark_visible(RID p_light_instance) override;
+	// Requests the grid of points the area light renders its shadow from in the next frames.
+	void light_instance_request_area_shadow_grid(RID p_light_instance, uint32_t p_grid);
+	virtual uint32_t light_instance_get_area_shadow_grid(RID p_light_instance) const override;
+	void light_instance_set_area_shadow_grid_rendered(RID p_light_instance, uint32_t p_grid);
 
 	virtual bool light_instance_is_shadow_visible_at_position(RID p_light_instance, const Vector3 &p_position) const override {
 		const LightInstance *light_instance = light_instance_owner.get_or_null(p_light_instance);

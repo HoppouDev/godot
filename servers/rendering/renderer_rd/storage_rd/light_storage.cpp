@@ -672,6 +672,34 @@ void LightStorage::light_instance_mark_visible(RID p_light_instance) {
 	light_instance->last_scene_pass = RendererSceneRenderRD::get_singleton()->get_scene_pass();
 }
 
+void LightStorage::light_instance_request_area_shadow_grid(RID p_light_instance, uint32_t p_grid) {
+	LightInstance *light_instance = light_instance_owner.get_or_null(p_light_instance);
+	ERR_FAIL_NULL(light_instance);
+	ERR_FAIL_COND(p_grid == 0 || p_grid % 2 == 0);
+
+	light_instance->area_shadow_grid_requested = p_grid;
+	light_instance->area_shadow_grid_request_frame = RSG::rasterizer->get_frame_number();
+}
+
+uint32_t LightStorage::light_instance_get_area_shadow_grid(RID p_light_instance) const {
+	const LightInstance *light_instance = light_instance_owner.get_or_null(p_light_instance);
+	ERR_FAIL_NULL_V(light_instance, 1);
+
+	// Requests are made while rendering a frame and read while culling the next one. Allow a frame without one,
+	// so a viewport that skips a frame doesn't redraw the shadow twice.
+	if (RSG::rasterizer->get_frame_number() > light_instance->area_shadow_grid_request_frame + 2) {
+		return 1;
+	}
+	return light_instance->area_shadow_grid_requested;
+}
+
+void LightStorage::light_instance_set_area_shadow_grid_rendered(RID p_light_instance, uint32_t p_grid) {
+	LightInstance *light_instance = light_instance_owner.get_or_null(p_light_instance);
+	ERR_FAIL_NULL(light_instance);
+
+	light_instance->area_shadow_grid_rendered = p_grid;
+}
+
 /* LIGHT DATA */
 
 void LightStorage::free_light_data() {
@@ -1065,6 +1093,7 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 		LightData &light_data = *light_data_ptr;
 		Transform3D light_transform = light_instance->transform;
 		light_data.temporal_shadow_slot = 0xFFFFFFFF;
+		light_data.area_shadow_grid = 1;
 
 		float sign = light->negative ? -1 : 1;
 		Color linear_col = light->color.srgb_to_linear();
@@ -1274,6 +1303,7 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 				Transform3D proj = (inverse_transform * light_transform).inverse();
 
 				RendererRD::MaterialStorage::store_transform(proj, light_data.shadow_matrix);
+				light_data.area_shadow_grid = light_instance->area_shadow_grid_rendered;
 
 				if (light_data.size > 0.0 && light_data.soft_shadow_scale > 0.0) {
 					// Only enable PCSS-like soft shadows if blurring is enabled.

@@ -1871,6 +1871,11 @@ bool RenderForwardClustered::_update_temporal_shadow_slots(RenderDataRD *p_rende
 		// while resetting would keep animated lights noisy.
 		ts.slot_reset[s] = reset_all || prev_slot_lights[s] != ts.slot_lights[s];
 		ts.active = true;
+
+		// Over frames, the accumulation can sample the shadow from points across an area light.
+		if (light_storage->light_get_type(light_storage->light_instance_get_base_light(ts.slot_lights[s])) == RSE::LIGHT_AREA) {
+			light_storage->light_instance_request_area_shadow_grid(ts.slot_lights[s], RendererLightStorage::AREA_LIGHT_SHADOW_GRID);
+		}
 	}
 
 	return ts.active;
@@ -3629,20 +3634,34 @@ void RenderForwardClustered::_render_shadow_pass(RID p_light, RID p_shadow_atlas
 			zfar = light_storage->light_get_param(base, RSE::LIGHT_PARAM_RANGE) + area_size.length() / 2.0;
 
 			if (light_storage->light_instances_can_render_shadow_cube()) {
-				// The faces in front of the light, copied into its paraboloid once the last one is drawn.
-				render_texture = light_storage->get_cubemap(shadow_size / 2);
-				render_fb = light_storage->get_cubemap_fb(shadow_size / 2, p_pass);
+				// The faces in front of the light, copied into its paraboloid once the last one is drawn. A light
+				// whose shadow is accumulated over frames renders one cubemap from each cell of a grid over its area,
+				// and copies each into a cell of its shadow map rect: pass 6 * cell + face.
+				const uint32_t grid = light_storage->light_instance_get_area_shadow_grid(p_light);
+				const uint32_t cell = p_pass / 6;
+				const uint32_t face = p_pass % 6;
+				if (grid > 1) {
+					atlas_rect = RendererLightStorage::area_light_get_shadow_cell_rect(atlas_rect, grid, cell);
+					Transform3D cell_transform = light_storage->light_instance_get_base_transform(p_light).orthonormalized();
+					cell_transform = cell_transform * Transform3D(Basis(), RendererLightStorage::area_light_get_shadow_cell_offset(area_size, grid, cell));
+					light_projection = RendererLightStorage::get_shadow_cube_face_projection(zfar);
+					light_transform = RendererLightStorage::get_shadow_cube_face_transform(cell_transform, face);
+				} else {
+					light_projection = light_storage->light_instance_get_shadow_camera(p_light, p_pass);
+					light_transform = light_storage->light_instance_get_shadow_transform(p_light, p_pass);
+				}
+				render_texture = light_storage->get_cubemap(atlas_rect.size.width / 2);
+				render_fb = light_storage->get_cubemap_fb(atlas_rect.size.width / 2, face);
 
-				light_projection = light_storage->light_instance_get_shadow_camera(p_light, p_pass);
-				light_transform = light_storage->light_instance_get_shadow_transform(p_light, p_pass);
 				render_cubemap = true;
-				finalize_cubemap = p_pass == 5;
+				finalize_cubemap = face == 5;
 				atlas_fb = light_storage->shadow_atlas_get_fb(p_shadow_atlas);
 
 				atlas_size = shadow_atlas_size;
 
-				if (p_pass == 0) {
+				if (face == 0) {
 					_render_shadow_begin();
+					light_storage->light_instance_set_area_shadow_grid_rendered(p_light, grid);
 				}
 			} else {
 				light_transform = light_storage->light_instance_get_shadow_transform(p_light, 0);

@@ -30,12 +30,63 @@
 
 #pragma once
 
+#include "core/math/projection.h"
+#include "core/math/rect2i.h"
+#include "core/math/transform_3d.h"
 #include "servers/rendering/rendering_server_enums.h"
 #include "servers/rendering/storage/render_scene_buffers.h"
 
 class RendererLightStorage {
 public:
 	virtual ~RendererLightStorage() {}
+
+	/* SHADOW LAYOUT */
+
+	// The grid of points an area light renders its shadow from when its shadow is accumulated over frames, see
+	// light_instance_get_area_shadow_grid(). It's odd, so the middle cell's center is the light's center.
+	static constexpr uint32_t AREA_LIGHT_SHADOW_GRID = 3;
+
+	// The center of cell p_cell of a p_grid by p_grid grid over an area light of size p_area_size, in the light's
+	// space. Cells are numbered row by row, along the light's x axis first.
+	static Vector3 area_light_get_shadow_cell_offset(const Vector2 &p_area_size, uint32_t p_grid, uint32_t p_cell) {
+		const Vector2 cell_size = p_area_size / float(p_grid);
+		return Vector3((float(p_cell % p_grid) + 0.5f) * cell_size.x - p_area_size.x * 0.5f, (float(p_cell / p_grid) + 0.5f) * cell_size.y - p_area_size.y * 0.5f, 0.0f);
+	}
+
+	// The part of the light's shadow map rect p_rect where cell p_cell of a p_grid by p_grid grid renders its shadow,
+	// in whole pixels. The shaders compute the same rects.
+	static Rect2i area_light_get_shadow_cell_rect(const Rect2i &p_rect, uint32_t p_grid, uint32_t p_cell) {
+		const Size2i cell_size = p_rect.size / int(p_grid);
+		return Rect2i(p_rect.position + Point2i(p_cell % p_grid, p_cell / p_grid) * cell_size, cell_size);
+	}
+
+	// The transform of face p_face of a shadow cubemap centered on p_transform. Face 4 is the one behind the light (+Z).
+	static Transform3D get_shadow_cube_face_transform(const Transform3D &p_transform, uint32_t p_face) {
+		static const Vector3 view_normals[6] = {
+			Vector3(+1, 0, 0),
+			Vector3(-1, 0, 0),
+			Vector3(0, -1, 0),
+			Vector3(0, +1, 0),
+			Vector3(0, 0, +1),
+			Vector3(0, 0, -1)
+		};
+		static const Vector3 view_up[6] = {
+			Vector3(0, -1, 0),
+			Vector3(0, -1, 0),
+			Vector3(0, 0, -1),
+			Vector3(0, 0, +1),
+			Vector3(0, -1, 0),
+			Vector3(0, -1, 0)
+		};
+		return p_transform * Transform3D().looking_at(view_normals[p_face], view_up[p_face]);
+	}
+
+	// The projection of the faces of a shadow cubemap that reaches p_far.
+	static Projection get_shadow_cube_face_projection(real_t p_far) {
+		Projection projection;
+		projection.set_perspective(90, 1, MIN(0.025f, p_far), p_far);
+		return projection;
+	}
 
 	/* Light API */
 
@@ -112,6 +163,10 @@ public:
 	virtual void light_instance_mark_visible(RID p_light_instance) = 0;
 	virtual bool light_instances_can_render_shadow_cube() const {
 		return true;
+	}
+	// The grid of points the area light renders its shadow from, 1 for its center only. See AREA_LIGHT_SHADOW_GRID.
+	virtual uint32_t light_instance_get_area_shadow_grid(RID p_light_instance) const {
+		return 1;
 	}
 	virtual bool light_instance_is_shadow_visible_at_position(RID p_light, const Vector3 &p_position) const = 0;
 

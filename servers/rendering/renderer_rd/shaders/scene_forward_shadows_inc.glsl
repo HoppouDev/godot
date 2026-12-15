@@ -435,6 +435,20 @@ half light_process_spot_shadow(uint idx, vec3 vertex, hvec3 normal, vec3 light_r
 	return shadow;
 }
 
+// The rect of cell p_cell of the area light's shadow map, which holds the shadow from that cell of a grid over the
+// light, see RendererLightStorage::area_light_get_shadow_cell_rect(). The middle cell is the light's center.
+vec4 area_shadow_cell_rect(uint p_idx, uint p_cell) {
+	uint grid = area_lights.data[p_idx].area_shadow_grid;
+	vec4 rect = area_lights.data[p_idx].atlas_rect;
+	if (grid <= 1) {
+		return rect;
+	}
+	// The cells are whole pixels, like their rects in the atlas.
+	vec2 pixel_size = scene_data_block.data.shadow_atlas_pixel_size;
+	vec2 cell_size = floor(round(rect.zw / pixel_size) / float(grid)) * pixel_size;
+	return vec4(rect.xy + vec2(p_cell % grid, p_cell / grid) * cell_size, cell_size);
+}
+
 // The depth of the receiver's plane in the direction p_dir from an area light, in its shadow map's encoding.
 // Filter samples compared with it don't count the receiver's own surface as a blocker, which a wide filter
 // would at grazing angles. The distance is kept within a factor of 2 of the receiver's, as the plane leaves
@@ -451,7 +465,7 @@ half light_process_area_shadow(uint idx, vec3 vertex, hvec3 normal, float taa_fr
 	r_blocker_distance = 0.0;
 	// there is a shadowmap
 	vec2 texel_size = scene_data_block.data.shadow_atlas_pixel_size;
-	vec4 base_uv_rect = area_lights.data[idx].atlas_rect;
+	vec4 base_uv_rect = area_shadow_cell_rect(idx, (area_lights.data[idx].area_shadow_grid * area_lights.data[idx].area_shadow_grid) / 2);
 	base_uv_rect.xy += texel_size;
 	base_uv_rect.zw -= texel_size * 2.0;
 

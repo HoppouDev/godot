@@ -21,7 +21,7 @@ struct LightData { //this structure needs to be as packed as possible
 	float specular_amount;
 	float shadow_opacity;
 	uint temporal_shadow_slot; // The slot's code (see RenderDataRD), or 0xFFFFFFFF if the shadow isn't accumulated.
-	float pad;
+	uint area_shadow_grid; // Area lights: the grid of points the shadow map was rendered from, 1 for the center.
 
 	vec4 atlas_rect; // rect in the shadow atlas
 	mat4 shadow_matrix;

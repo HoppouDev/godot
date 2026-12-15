@@ -704,6 +704,8 @@ public:
 
 		bool uses_projector = false;
 		bool uses_softshadow = false;
+		// The grid of points an area light's shadow was last culled for, see RendererLightStorage::AREA_LIGHT_SHADOW_GRID.
+		uint32_t area_shadow_grid = 1;
 
 		HashSet<Instance *> geometries;
 
