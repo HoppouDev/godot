@@ -51,6 +51,11 @@ TEST_CASE("[FSR4] AMD's version names are recognized") {
 	CHECK(FSR4Effect::find_fsr4_version({ "3.1.6", "4.1.2", "4.0.3" }) == 1);
 }
 
+TEST_CASE("[FSR4] Version names with a suffix are recognized") {
+	CHECK(FSR4Effect::find_fsr4_version({ "4.1.2 (fsr4up-vk)" }) == 0);
+	CHECK(FSR4Effect::find_fsr4_version({ "3.1.6", "4.0.1 (a)", "4.1.2 (b)" }) == 2);
+}
+
 TEST_CASE("[FSR4] Driver versions are recognized") {
 	CHECK(FSR4Effect::find_fsr4_version({ "FSR 3.1.5", "FSR 4.1.2*" }) == 1);
 }

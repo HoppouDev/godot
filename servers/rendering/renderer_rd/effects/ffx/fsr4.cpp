@@ -124,9 +124,9 @@ int FSR4Effect::find_fsr4_version(const Vector<String> &p_version_names) {
 	int newest = -1;
 	Vector<int> newest_numbers;
 	for (int i = 0; i < p_version_names.size(); i++) {
-		// AMD's library names versions like "4.1.2", others like "FSR 4.1.2". A trailing "*" marks the versions
-		// that come with the driver.
-		const String name = p_version_names[i].trim_suffix("*").strip_edges().trim_prefix("FSR ");
+		// AMD's library names versions like "4.1.2", with a trailing "*" for the versions that come with the
+		// driver. Other implementations may add a prefix or a suffix, like "FSR 4.1.2" or "4.1.2 (name)".
+		const String name = p_version_names[i].strip_edges().trim_prefix("FSR ").get_slicec(' ', 0).trim_suffix("*");
 		const PackedStringArray parts = name.split(".");
 		if (parts.size() < 2 || parts[0] != "4" || !name.replace(".", "").is_valid_int()) {
 			continue;
