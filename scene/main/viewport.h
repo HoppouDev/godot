@@ -108,6 +108,7 @@ public:
 		SCALING_3D_MODE_METALFX_TEMPORAL,
 		SCALING_3D_MODE_NEAREST,
 		SCALING_3D_MODE_FSR3, // After NEAREST, so the values saved in scenes keep their meaning.
+		SCALING_3D_MODE_FSR4,
 		SCALING_3D_MODE_MAX
 	};
 

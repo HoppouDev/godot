@@ -2445,6 +2445,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			scale_type = SCALE_FSR2;
 			break;
 		case RSE::VIEWPORT_SCALING_3D_MODE_FSR3:
+		case RSE::VIEWPORT_SCALING_3D_MODE_FSR4:
 			scale_type = SCALE_FSR3;
 			break;
 		case RSE::VIEWPORT_SCALING_3D_MODE_METALFX_TEMPORAL:
@@ -2667,7 +2668,6 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			default: {
 			};
 		}
-
 	}
 
 	bool using_sss = rb_data.is_valid() && !is_reflection_probe && scene_state.used_sss && ss_effects->sss_get_quality() != RSE::SUB_SURFACE_SCATTERING_QUALITY_DISABLED;
